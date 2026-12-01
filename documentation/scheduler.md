@@ -295,6 +295,33 @@ Plan Task 73, Rulings 44 and 46. With `longProof` (its key `depth`, default 1, a
 
 Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole the model calls too hard is redrafted into two holes on its claim, which are proved, and the hole and then the target become `computed` through composed proofs that `validate` accepted; depth 0 and no `longProof` give the refinement round as before; depth 1 does not redraft a hole of a redraft and depth 2 does; a session stopped for the money gets no redraft; a redraft Lean refuses, and one whose link lemma Lean refuses, leave the hole to the round (case b); a gate that skips is asked once and no call is made. Without `longProof` (and in `v1` and `v2`) `redraftDepth` is 0 and nothing here runs.
 
+## Suspicion has a price (plan change VL4)
+
+Plan Task 74, Ruling 46. M12's option `suspectFirst` (default false; `longProof` sets it where M12 has `blueprints`, a value the person gave staying).
+A hole suspected false is one with a `suspect_false` node of the problem: the pre-flight's `plausible` found a counterexample, or a session said
+`statement_wrong` and Lean did not check a proof of the negation. The node stays evidence: nothing here sets a status, and a hole is false only when
+Lean accepted its negation through `validate`. With the option:
+
+- **The pre-flights come first.** In M12's `schedule` step, after the tasks are made and before the local redraft and the choice, every ready hole task
+  that has no `m12_preflight` record yet gets its pre-flight (`preflightReady`, in the order the tasks were made): the same battery, `plausible` and
+  negation battery it would get before its first session, with no model call, so a suspicion is known before a sibling's session is paid for. What it
+  settles (a hole proved, or false through `validate`) the task reads when it runs.
+- **The proof numbers price it low.** A ready suspect hole's disproof price is `SUSPECT_DISPROOF` (0.01) of its price, so `mostProving` tries it first
+  among the parts of its decomposition (the part that fails soonest), and the given-clause loop's weight rule takes it.
+- **Its local redraft comes first.** A suspect hole is due its local redraft (DP7) whatever its verdicts, as long as it is open, not false, compiles,
+  has no work done on stubs, has no task running (a task that has not started does not hold it back), sits at most `redraftDepth` deep and has no
+  redraft record; the suspect holes due one are redrafted before the others. A hole task that finds its hole suspect (at its pre-flight, or after a
+  session's `statement_wrong`) while that redraft is still to be tried ends there, failed, with no further paid session, and the next step redrafts
+  it. Once the redraft was tried (a record, a gate that skipped it, or a call that came to nothing), the hole's tasks work as any hole's.
+- **What it does not change.** A suspect hole past DP7's limit (nesting above `redraftDepth`, or depth 0) gets no redraft and its sessions go on, priced
+  low; the external coding agent (EA3) still skips every suspect hole. Without `suspectFirst` (and so without `longProof`, in `v1` and `v2`) the order
+  of the work is what it was: the pre-flight runs when a hole's task starts, and only a `too_hard` hole is redrafted.
+
+Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: of two sibling holes, the one `plausible`
+suspects is redrafted before the older sibling's session, both pre-flights coming before any session; without the option, and without `longProof`,
+the older sibling's session comes first and the pre-flight of the suspect hole when its task starts; a session's unproved `statement_wrong` ends the
+hole's task, and its redraft comes before a second paid session. `external-agent.test.ts` checks that a suspect hole is still not handed over.
+
 ## An external coding agent at the maximum depth (plan change EA3)
 
 Plan Task 82, Ruling 48. Off by default, in no defaults set and no arm. With `RunConfig.externalAgent` (the agent's settings as in
@@ -361,6 +388,7 @@ setup; and with the setting present but nothing handed over the requests and the
 | `freeze` | false | frozen links: proved holes and accepted `aux_` lemmas move into a locked prefix shown by statement only (blueprints only; LP3, DP5; `longProof.freeze` sets it) |
 | `fromInformal` | false | the first blueprint is a `have` sketch drafted from the accepted informal proof and lifted by Lean (blueprints only; LP2, DP1; `longProof` sets it) |
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
+| `suspectFirst` | false | a hole with a `suspect_false` node is priced low to disprove, the ready holes' pre-flights run before the choice, and a suspect hole gets its local redraft before any further paid session (blueprints only; VL4; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 
 What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),

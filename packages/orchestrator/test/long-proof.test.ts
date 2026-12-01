@@ -6,7 +6,7 @@ import { createM12Line } from "@seshat/scheduler";
 import { BP_AUX, BP_PROOF, HARD_AUX } from "./blueprint-helpers.ts";
 import { liftAnswer } from "./lift-helpers.ts";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { check, DemoLean, demoRun, ofType, say } from "./m0-helpers.ts";
+import { call, check, DemoLean, demoRun, ofType, say } from "./m0-helpers.ts";
 import { readRecordedRun } from "../src/resume.ts";
 import { sessionPromptOf } from "./resume-helpers.ts";
 
@@ -434,3 +434,104 @@ describe("local recursion on a hole that is too hard (DP7)", () => {
     assert.equal(nodes(events, "m12_sketch").length, 1, "no redraft");
   });
 });
+
+/** Two sibling holes: `aux_side`, made first, and `aux_hard`, which the tests suspect false (VL4). */
+const TWO_BLUEPRINT = `lemma aux_side (n : ℕ) : n + 5 = 5 + n := by\n  sorry\n\n-- step 1: two commutes with n\n${HARD_AUX}`;
+const TWO_PROOF = "exact main_ok aux_side aux_hard";
+
+/** A responder for every call after the outer session: the draft of a redraft, or a hole session by the lemma it proves; `order` gets what was called, in order. */
+function responder(order: string[], hard: () => unknown) {
+  return ((c: Context) => {
+    const prompt = sessionPromptOf(c);
+    if (/Draft prompt/.test(prompt)) {
+      order.push("draft");
+      return draftOf(SUB);
+    }
+    const name = /prove the lemma (\w+)/.exec(prompt)?.[1] ?? "other";
+    order.push(name);
+    return name === "aux_hard" ? hard() : check("exact hole_ok");
+  }) as never;
+}
+
+/** The `suspect_false` nodes on a claim. */
+const suspectsOf = (events: readonly HarnessEvent[], claimId: unknown) => ofType(events, "node.recorded").filter((e) => e.data.kind === "suspect_false" && e.data.claimId === claimId).length;
+
+/** `plausible` finds a counterexample to `aux_hard` at its pre-flight, and to nothing else. */
+const suspectHard = withContext((problem) => ({
+  holePreflight: async (request) =>
+    problem.memory.claim(request.claimId)?.statement.includes("n + 2 = 2 + n") === true
+      ? { proved: false, refuted: false, plausible: "counterexample", notes: ["plausible found a counterexample"] }
+      : await problem.holePreflight!(request),
+}));
+
+describe("suspicion has a price (VL4)", () => {
+  async function two(order: string[], config: Record<string, unknown> = {}, options: Record<string, unknown> = {}) {
+    return await demoRun({
+      lines: { M12: suspectHard },
+      config: {
+        lines: ["M12"], provers: 1, sessions: 1, triage: true, longProof: {}, ...config,
+        lineOptions: { M12: { blueprints: true, refine: false, holeSessions: 1, rounds: 1, ageRatio: 1, weightRatio: 0, ...options } },
+      },
+      lean: new DemoLean(liftAnswer),
+      responses: [check(TWO_PROOF, TWO_BLUEPRINT), say("Two lemmas are left."), ...Array.from({ length: 8 }, () => responder(order, () => say("I cannot do this.")))] as never,
+    });
+  }
+
+  it("of two sibling holes, the one plausible suspects is redrafted first, and its sibling's session waits for the redraft", { timeout: 60000 }, async () => {
+    const order: string[] = [];
+    const { events } = await two(order);
+    assert.deepEqual(order.slice(0, 2), ["draft", "aux_side"], "the redraft's planner call comes before any hole session");
+    const hardClaim = claimOf(events, "aux_hard")?.claimId;
+    assert.equal(suspectsOf(events, hardClaim), 1);
+    const redraft = nodes(events, "m12_sketch").find((r) => r.redraftOf !== undefined);
+    assert.equal(redraft?.redraftOf, hardClaim);
+    // Both pre-flights ran before the first session; the suspicion set no status (the hole is derived through validate from its redraft's holes, or stays open).
+    const firstSession = events.findIndex((e) => e.type === "node.recorded" && e.data.kind === "m12_session");
+    const preflights = events.flatMap((e, k) => (e.type === "node.recorded" && e.data.kind === "m12_preflight" ? [k] : []));
+    assert.equal(preflights.length >= 2 && preflights.slice(0, 2).every((k) => k < firstSession), true);
+    assert.ok(!statusOf(events, hardClaim).includes("refuted"));
+    assert.ok(statusOf(events, hardClaim).every((s) => s === "computed" || s === "proved"));
+  });
+
+  it("without suspectFirst, and without longProof, the order is today's: the older sibling's session first", { timeout: 60000 }, async () => {
+    const off: string[] = [];
+    await two(off, {}, { suspectFirst: false });
+    assert.deepEqual(off.slice(0, 3), ["aux_side", "aux_hard", "draft"], "the suspect hole has its session, and is redrafted only once it ended too hard");
+    const plain: string[] = [];
+    const { events } = await two(plain, { longProof: undefined, triage: false });
+    assert.deepEqual(plain.slice(0, 2), ["aux_side", "aux_hard"]);
+    assert.ok(!plain.includes("draft"), "no redraft without longProof");
+    // The pre-flight of aux_hard runs when its task starts, after its sibling's session, as it did before.
+    const hardClaim = claimOf(events, "aux_hard")?.claimId;
+    const firstSession = events.findIndex((e) => e.type === "node.recorded" && e.data.kind === "m12_session");
+    const hardPreflight = events.findIndex((e) => e.type === "node.recorded" && e.data.kind === "m12_preflight" && e.data.claimId === hardClaim);
+    assert.ok(hardPreflight > firstSession);
+    const options = ofType(events, "run.started")[0]?.data.config as { lineOptions?: { M12?: Record<string, unknown> } };
+    assert.equal(options.lineOptions?.M12?.suspectFirst, undefined);
+  });
+
+  it("a session's unproved statement_wrong stops the hole's task: its redraft comes before a second paid session", { timeout: 60000 }, async () => {
+    const wrong = () => call("hole_verdict", { verdict: "statement_wrong", argument: "n + 2 is not 2 + n" });
+    const run = async (options: Record<string, unknown>) => {
+      const order: string[] = [];
+      const { events } = await demoRun({
+        lines: { M12: createM12Line() },
+        config: { lines: ["M12"], provers: 1, sessions: 1, triage: true, longProof: {}, lineOptions: { M12: { blueprints: true, refine: false, holeSessions: 2, rounds: 1, ageRatio: 1, weightRatio: 0, ...options } } },
+        lean: new DemoLean(liftAnswer),
+        responses: [check(HARD_PROOF, HARD_BLUEPRINT), say("Two lemmas are left."), ...Array.from({ length: 6 }, () => responder(order, wrong))] as never,
+      });
+      return { order, events };
+    };
+    const on = await run({});
+    assert.deepEqual(on.order.slice(0, 2), ["aux_hard", "draft"]);
+    const hardClaim = claimOf(on.events, "aux_hard")?.claimId;
+    assert.equal(nodes(on.events, "m12_session").filter((n) => n.claimId === hardClaim).length, 1, "one paid session on the suspect hole");
+    assert.equal(suspectsOf(on.events, hardClaim), 1);
+    assert.ok(!statusOf(on.events, hardClaim).includes("refuted"), "a suspicion is no status");
+    // Off: the hole's second session follows, and a statement_wrong is no too_hard, so DP7 does not redraft it.
+    const off = await run({ suspectFirst: false });
+    assert.deepEqual(off.order.slice(0, 2), ["aux_hard", "aux_hard"]);
+    assert.ok(!off.order.includes("draft"));
+  });
+});
+

@@ -76,6 +76,13 @@ export const M12_OPTIONS = {
    * deep (1: a hole of the problem's blueprint, never a hole of a redraft). 0: off. `RunConfig.longProof.depth` sets it (default 1).
    */
   redraftDepth: 0,
+  /**
+   * Suspicion has a price (plan change VL4, blueprints only): a hole with a `suspect_false` node of the problem (the pre-flight's `plausible` counterexample, or a
+   * session's `statement_wrong` that Lean did not check) gets a low disproof price in the proof numbers, the pre-flights of the ready holes run before a task is
+   * chosen, and a suspect hole that may still have its local redraft (`redraftDepth`) gets it before any further paid session, first among the holes due one. It
+   * sets no status. `RunConfig.longProof` sets it.
+   */
+  suspectFirst: false,
   /** Frozen links (LP3, blueprints only): a hole that is proved, or an `aux_` lemma of the outer file that a check accepted, moves into a locked prefix of the problem's file, shown to the models by statement only. `RunConfig.longProof` sets it (its `freeze`, default true). */
   freeze: false,
   /** Seeds the scheduler's draws. Null: the run's seed. */
@@ -104,6 +111,7 @@ interface Settings {
   fromInformal: boolean;
   drafts: number;
   redraftDepth: number;
+  suspectFirst: boolean;
   seed: string | number | null;
 }
 
@@ -136,6 +144,7 @@ function settings(options: Readonly<JsonObject>): Settings {
     fromInformal: flag("fromInformal"),
     drafts: num("drafts", 1),
     redraftDepth: num("redraftDepth", 0),
+    suspectFirst: flag("suspectFirst"),
     seed: typeof seed === "number" || typeof seed === "string" ? seed : null,
   };
 }
@@ -327,6 +336,13 @@ function verdictsOf(problem: ProblemContext, claimId: string): Array<{ verdict: 
 
 /** Lean accepted a proof of the hole's negation: the one thing that makes a hole false for the scheduler. */
 const falseOf = (problem: ProblemContext, claimId: string): boolean => verdictsOf(problem, claimId).some((v) => v.verdict === HOLE_FALSE_VERDICT && v.negationValidated);
+
+/** A `suspect_false` node of this problem is on the hole (plan change VL4): evidence that it may be false, never a status. */
+const suspectOf = (problem: ProblemContext, claimId: string): boolean =>
+  problem.memory.nodes(SUSPECT_FALSE_KIND, { claimId }).some((n) => (n.data as { problemId?: string }).problemId === problem.problemId);
+
+/** The share of a hole's price that its disproof costs when it is suspected false (plan change VL4): low, so that the proof numbers try it first among its siblings. */
+const SUSPECT_DISPROOF = 0.01;
 
 /** Lean's first error when this problem's pre-flight of the hole found that its file does not type-check (task 51), else undefined. */
 function compileErrorOf(problem: ProblemContext, claimId: string): string | undefined {
@@ -868,9 +884,16 @@ export function createM12Line(): Line {
    */
   function redraftDue(problem: ProblemContext, s: Settings, claimId: string, tasks: readonly TaskInfo[]): boolean {
     if (problem.memory.claim(claimId)?.status !== "open" || falseOf(problem, claimId) || compileErrorOf(problem, claimId) !== undefined || workOf(problem, claimId) !== undefined) return false;
-    if (tasks.some((task) => task.claimId === claimId && live(task))) return false;
+    // A hole suspected false (VL4) is due whatever its verdicts, and a task of it that has not started does not hold it back: the redraft comes before its sessions.
+    const suspect = s.suspectFirst && suspectOf(problem, claimId);
+    if (tasks.some((task) => task.claimId === claimId && (suspect ? task.status === "running" : live(task)))) return false;
     const last = verdictsOf(problem, claimId).at(-1);
-    if (last?.verdict !== "too_hard" || last.reason === "budget") return false;
+    if (!suspect && (last?.verdict !== "too_hard" || last.reason === "budget")) return false;
+    return redraftOpen(problem, s, claimId);
+  }
+
+  /** Whether the hole may still get its local redraft: it sits at most `redraftDepth` deep and has no redraft record yet. */
+  function redraftOpen(problem: ProblemContext, s: Settings, claimId: string): boolean {
     return nestingOf(problem, claimId) <= s.redraftDepth && !allSketchRecords(problem).some(({ record }) => record.redraftOf === claimId);
   }
 
@@ -883,7 +906,9 @@ export function createM12Line(): Line {
     if (!s.blueprints || !s.subgoals || s.redraftDepth <= 0) return;
     for (;;) {
       const tasks = ownTasks(problem);
-      const hole = currentHoles(problem).find((id) => !work.redraftSkipped.has(id) && redraftDue(problem, s, id, tasks));
+      const due = currentHoles(problem).filter((id) => !work.redraftSkipped.has(id) && redraftDue(problem, s, id, tasks));
+      // A hole suspected false is redrafted first (VL4).
+      const hole = (s.suspectFirst ? due.find((id) => suspectOf(problem, id)) : undefined) ?? due[0];
       if (hole === undefined) return;
       const made = await draft(problem, s, hole);
       if (made !== "written") {
@@ -1059,7 +1084,10 @@ export function createM12Line(): Line {
       for (const id of record.holes) {
         const claim = problem.memory.claim(id);
         const task = ready.find((t) => t.claimId === id);
-        claims.set(id, { id, ...(accepted(claim?.status) ? { settled: true } : claim?.status === "refuted" ? { dead: true } : task !== undefined ? { prove: prices.get(task.taskId) as number } : {}) });
+        const price = task === undefined ? undefined : (prices.get(task.taskId) as number);
+        // A hole suspected false (VL4) is cheap to disprove: in its decomposition it is tried first, so that a bad split is found out early.
+        const disprove = price !== undefined && s.suspectFirst && suspectOf(problem, id) ? { disprove: price * SUSPECT_DISPROOF } : {};
+        claims.set(id, { id, ...(accepted(claim?.status) ? { settled: true } : claim?.status === "refuted" ? { dead: true } : price !== undefined ? { prove: price, ...disprove } : {}) });
       }
     }
     claims.set(problem.claimId, { id: problem.claimId });
@@ -1202,8 +1230,24 @@ export function createM12Line(): Line {
     if (records.some((r) => r.claimId === claimId && r.external !== undefined) || records.filter((r) => r.external !== undefined).length >= hook.maxHoles) return false;
     const last = verdictsOf(problem, claimId).at(-1);
     if (last?.verdict !== "too_hard" || last.reason === "budget") return false;
-    if (problem.memory.nodes(SUSPECT_FALSE_KIND, { claimId }).some((n) => (n.data as { problemId?: string }).problemId === problem.problemId)) return false;
+    if (suspectOf(problem, claimId)) return false;
     return nestingOf(problem, claimId) > s.redraftDepth;
+  }
+
+  /**
+   * The pre-flight (CA11) of every ready hole task of the problem that has none yet, in the order the tasks were made (plan change VL4): it is what each would
+   * get before its first session anyway, run before the choice so that a `plausible` counterexample is known when the work is ordered. No model call; what it
+   * settles (a hole proved, or false through `validate`) the task reads when it runs.
+   */
+  async function preflightReady(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
+    if (problem.holePreflight === undefined || problem.holeSession === undefined) return;
+    for (const task of problem.tasks.ready().filter((t) => t.proposedBy === ACTOR && t.kind === "prove")) {
+      const claimId = task.claimId;
+      if (claimId === undefined || problem.memory.claim(claimId)?.status !== "open" || problem.signal.aborted) continue;
+      if (problem.memory.nodes(PREFLIGHT_KIND, { claimId }).some((n) => asRecord<PreflightRecord>(n.data).problemId === problem.problemId)) continue;
+      const info = holeInfo(problem, claimId, s.refine);
+      if (info !== undefined) await preflight(problem, work, task, info);
+    }
   }
 
   /** A hole's work with tools (CA10, CA11): pre-flight, then sessions on the small file, each ending with a verdict. */
@@ -1233,6 +1277,10 @@ export function createM12Line(): Line {
       const early = await preflight(problem, work, task, info);
       if (early !== undefined) return early;
       if (accepted(problem.memory.claim(claimId)?.status)) continue;
+      // Suspicion has a price (VL4): a hole suspected false that may still have its local redraft gets it before any further paid session.
+      if (s.suspectFirst && s.blueprints && s.redraftDepth > 0 && suspectOf(problem, claimId) && !work.redraftSkipped.has(claimId) && redraftOpen(problem, s, claimId)) {
+        return { ended: "failed", reason: `the hole ${info.name} is suspected false: its local redraft comes before any further session` };
+      }
 
       const claim = problem.memory.claim(claimId);
       const session = mine.length + 1;
@@ -1433,6 +1481,8 @@ export function createM12Line(): Line {
         await soft(problem, "subsumption", () => sweep(problem, work, s));
         await soft(problem, "propagation", () => propagate(problem, work));
         ensureTasks(problem, s);
+        // The pre-flights of the ready holes before any choice (VL4): a suspicion they find prices its hole before a sibling's session is paid for.
+        if (s.blueprints && s.suspectFirst) await soft(problem, "the pre-flights", () => preflightReady(problem, work, s));
         // A hole that ended too hard is drafted again as a blueprint of its own (DP7), before a refinement round revises the whole.
         if (s.blueprints && s.redraftDepth > 0) await soft(problem, "the local redraft", () => redraft(problem, work, s));
         // A refinement round, when one is due (CA12): its blueprint is registered and its holes get tasks like any other.

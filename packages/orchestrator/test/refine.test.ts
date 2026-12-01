@@ -151,7 +151,8 @@ describe("refinement rounds (CA12, PA11)", () => {
     assert.equal(long.faux.getPendingResponseCount(), 0);
     const tooHard = nodes(long.events, "m12_session").filter((n) => n.verdict === "too_hard");
     assert.deepEqual(tooHard.map((n) => [n.session, n.turns, n.reason]), [[1, 2, "turns"], [2, 2, "turns"]], "one continuation, then no more");
-    assert.deepEqual(nodes(long.events, "hole_verdict").map((v) => [v.verdict, v.reason]), [["too_hard", "turns"], ["too_hard", "turns"], ["proved", undefined], ["proved", undefined], ["proved", undefined]]);
+    // Under longProof the ready holes' pre-flights run before the choice (VL4): the battery closes aux_third before aux_hard's sessions.
+    assert.deepEqual(nodes(long.events, "hole_verdict").map((v) => [v.verdict, v.reason]), [["proved", undefined], ["too_hard", "turns"], ["too_hard", "turns"], ["proved", undefined], ["proved", undefined]]);
     assert.equal(nodes(long.events, "m12_sketch").length, 2, "then a refinement round splits it");
     assert.match(renderLoop(loopTelemetry(long.events)).join("\n"), /Verdicts too_hard by reason: turns 2\./);
   });
