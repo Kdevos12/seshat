@@ -294,6 +294,46 @@ Plan Task 73, Rulings 44 and 46. With `longProof` (its key `depth`, default 1, a
 
 Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole the model calls too hard is redrafted into two holes on its claim, which are proved, and the hole and then the target become `computed` through composed proofs that `validate` accepted; depth 0 and no `longProof` give the refinement round as before; depth 1 does not redraft a hole of a redraft and depth 2 does; a session stopped for the money gets no redraft; a redraft Lean refuses, and one whose link lemma Lean refuses, leave the hole to the round (case b); a gate that skips is asked once and no call is made. Without `longProof` (and in `v1` and `v2`) `redraftDepth` is 0 and nothing here runs.
 
+## An external coding agent at the maximum depth (plan change EA3)
+
+Plan Task 82, Ruling 48. Off by default, in no defaults set and no arm. With `RunConfig.externalAgent` (the agent's settings as in
+`config/library-builder.json`, with the caps below; it needs `longProof` and M12's `blueprints`, and is refused at setup otherwise), the
+orchestrator gives M12 `ProblemContext.externalHole`, and a hole whose sessions are spent is **handed to that coding agent** once,
+before its task fails and it counts as failed for a refinement round, when all of these hold:
+
+- its last verdict is `too_hard` for a reason other than `budget`;
+- the claim has no `suspect_false` node of this problem (a hole suspected false goes to a redraft or a round, not to the agent);
+- it sits **past DP7's limit**: its nesting (`nestingOf`) is above `redraftDepth`, so it can have no local redraft of its own (with
+  `longProof.depth` 1, a hole of a hole's redraft; with depth 0, every hole). A hole that may still be redrafted is not handed over;
+- the claim has had no external session yet, and the problem has had fewer than `maxHoles` (default 1), both read from the
+  `m12_session` records, so a resumed run counts the same;
+- the problem's remaining allowance covers `budgetUsd` (absent: anything left; it is then the agent's dollar cap).
+
+The agent works through the `coding-agent` builder's job `hole` ([library-builder.md](library-builder.md#the-job-hole)): one file,
+the claim's own small file as its workbench renders it (the header, the frozen context, the given lemmas with `sorry`, the lemma with
+the proof `sorry` between the markers), with notes above the AUX region: the informal step as a quoted comment and the first lines of
+the last errors of its sessions, marked as unchecked data. The job's gate refuses any change outside the proof and runs the validator's
+token screen; then the proof is checked on the claim's workbench as a hole session's `lean_check` would be (without scratch commands),
+and M12 reads the result as any session's: a check the workbench accepts makes the claim `computed` through `validate`, a proof done
+on stubs goes to its link lemma. Over ACP a refused proof goes back once per round with Lean's first error (`rounds`, default 2). The
+session is an `m12_session` with `external` (`agent`, `transport`, `rounds`, `usage`, `unmetered`, `reason`); with no accepted proof
+its verdict is `too_hard` (`model_said`), and the agent's last message, when `screenProse` lets it through (one line, no code), is its
+`argument`, which the next refinement round's planner reads as the hole's last argument. The agent's word changes nothing.
+
+Cost: the agent's reported cost is charged to the problem's ledger (a child of kind `hole`) and journaled as a `model_call.finished`
+of `line:M12` at the site `scheduler.external` (model `external/<agent>`, no tokens). An agent that reports no cost needs
+`allowUnmetered: true` at setup; its jobs are charged $0, marked `unmetered` and counted in the report. `timeoutSec` (default 900)
+bounds one hole. `harness solve --external-agent NAME [--external-agent-config FILE]` sets it; a resumed run does not hand holes over
+(the agent's settings, which may hold keys, are not journaled: `run.started` records the agent, the transport, the caps and the
+variables' names).
+
+Not run against a real agent, Lean or model. `external-agent.test.ts` runs it with a fake agent script, the simulated Lean and the faux
+model: a hole of a redraft that ended too hard is handed over and its proof makes the same claim `computed` through the workbench; a
+proof that also edits another declaration is refused before any check; over ACP a refused proof goes back once with Lean's error and is
+accepted at round 2; no hole above the limit, none the budget stopped and none suspected false is handed over; `maxHoles` holds; the
+agent's last message is the argument; an unmetered agent without `allowUnmetered`, and the setting without `longProof`, are refused at
+setup; and with the setting present but nothing handed over the requests and the journal are those of a run without it.
+
 ## Options of M12
 
 | Option | Default | Meaning |
@@ -319,7 +359,7 @@ Not run against a real Lean or model. `long-proof.test.ts` runs it with the simu
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
 | `seed` | null | the scheduler's draws |
 
-What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`),
+What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),
 `m12_subsumption`, `m12_preflight`, `m12_refine_stop` (a planner call that failed), `hole_verdict`, `suspect_false`. All are facts, none a status, none learned.
 
 ## Inner provers and tasks (PC4 item 1)

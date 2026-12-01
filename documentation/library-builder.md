@@ -180,7 +180,8 @@ exist only there. In `harness library build` that is a `LakeCertifier` with the 
 ## The job hole
 
 The builder's third job (plan change EA3, `runHoleJob` in `packages/library-builder/src/hole.ts`) is one lemma that line M12's
-sessions could not prove. It uses the builder's own pieces: the agent's settings and their sandbox rule, its environment
+sessions could not prove; M12 hands it over under `RunConfig.externalAgent`
+([scheduler.md](scheduler.md#an-external-coding-agent-at-the-maximum-depth-plan-change-ea3)). It uses the builder's own pieces: the agent's settings and their sandbox rule, its environment
 allowlist, both transports, and, when `repo` is given, the same clone of the project (`cloneProject`, no remote); without
 `repo` the agent's directory holds the file alone. What differs is the work and the gate, which is the job's own and cheap.
 

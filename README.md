@@ -211,6 +211,7 @@ flowchart TB
   envbuild["lean-env build<br/>cache get, lake build,<br/>time per package"]:::wait
   m12["Line M12: scheduler<br/>given-clause loop, proof numbers,<br/>subsumption, owners"]:::real
   holes["Named holes of a sketch<br/>claims, a decomposes_into edge<br/>checked by Lean, inner provers<br/>blueprint: holes that use holes,<br/>hole sessions with tools, verdicts,<br/>refinement rounds: a planner call<br/>rewrites the blueprint (CA12)"]:::real
+  externalagent["External coding agent (externalAgent, off)<br/>a hole too hard at the redraft's<br/>maximum depth, one file, its proof<br/>only, through validate"]:::wait
   ladder["Escalation ladder<br/>rungs move up when budget<br/>is spent without Lean progress"]:::built
   m18["Line M18: variant curriculum<br/>rung 1: special cases of a hard<br/>problem, a capped share of budget"]:::wait
   m15["Line M15: archive of decompositions<br/>cells, a Thompson pick of the one to extend,<br/>schemas from closed sub-DAGs"]:::wait
@@ -379,6 +380,8 @@ flowchart TB
   m12 -->|"holes as claims,<br/>one prove task each"| holes
   holes -->|"link lemma, hole proofs"| leancheck
   holes -->|"claims, edges, tasks"| journal
+  holes -.->|"too hard at the<br/>redraft's maximum depth"| externalagent
+  externalagent -->|"the hole's proof only"| leancheck
   m12 -->|"lemmas proved,<br/>with their names"| provers
   journal -->|"spend since the<br/>last Lean progress"| ladder
   ladder -->|"ladder.escalated:<br/>starts the lines of the rung"| journal

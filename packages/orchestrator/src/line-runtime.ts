@@ -2,6 +2,8 @@ import type { AgentMessage, AgentTool, ThinkingLevel } from "@earendil-works/pi-
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { type BlobStore, hash32, hashJson, type Journal, newId, type RandomSource, seeded, type Submission, type ValidationReport } from "@seshat/core";
 import type {
+  ExternalHoleRequest,
+  ExternalHoleResult,
   HolePreflightRequest,
   HoleSessionRequest,
   AttemptAnnotation,
@@ -41,6 +43,8 @@ import type { BudgetGate } from "./budget-gate.ts";
 import type { Ledger } from "./budget.ts";
 import { problemDecide } from "./decide.ts";
 import { runChild } from "./child.ts";
+import { type ExternalAgentConfig, externalBudget, externalHoleSession } from "./external-agent.ts";
+import { HOLE_DEFAULTS } from "@seshat/library-builder";
 import { holePreflight } from "./hole-preflight.ts";
 import { runHoleSession } from "./hole-session.ts";
 import { closeSorries, recordSorryBattery, SORRY_BATTERY_ACTOR, type SorryBatteryConfig } from "./sorry-battery.ts";
@@ -113,6 +117,8 @@ export interface RunLinesOptions {
   sorryBattery?: { config: SorryBatteryConfig; host: HostTactics };
   /** `RunConfig.longProof` is set: M12 continues a hole that its turns cut (plan change LP5, option `holeContinuation`). */
   longProof?: boolean;
+  /** `RunConfig.externalAgent` (plan change EA3): M12 gets `externalHole`, the coding agent on a hole past DP7's limit. Absent: off. */
+  externalAgent?: ExternalAgentConfig;
   /** The run's roles (`RunConfig.roles`): each site gets the `llm` of its role (`scheduler.planner` the planner's, the hole sessions the hole's). Absent: the run's model everywhere. */
   roles?: RoleBook;
   /**
@@ -427,6 +433,7 @@ export class ProblemLines {
                 }
               : {}),
             lock: (lemmas: string, options?: { recorded?: boolean }) => this.p.workbench.lock(lemmas, { actor, signal: own, ...(options?.recorded === true ? { recorded: true } : {}) }),
+            ...(o.externalAgent !== undefined ? { externalHole: { maxHoles: o.externalAgent.maxHoles ?? HOLE_DEFAULTS.maxHoles, session: (request: ExternalHoleRequest) => this.externalHole(request, actor, own) } } : {}),
             holePreflight: (request: HolePreflightRequest) =>
               holePreflight(
                 {
@@ -455,6 +462,43 @@ export class ProblemLines {
     };
     if (signal === undefined) this.contexts.set(id, context);
     return context;
+  }
+
+  /**
+   * The external coding agent on a hole (plan change EA3): undefined when the problem's allowance does not cover the agent's budget. Otherwise a child
+   * of kind `hole` carved from the problem's ledger runs the job `hole` on the claim's own workbench (`externalHoleSession`); it runs again on a resume.
+   */
+  private async externalHole(request: ExternalHoleRequest, actor: string, signal: AbortSignal): Promise<ExternalHoleResult | undefined> {
+    const o = this.run.o;
+    const config = o.externalAgent as ExternalAgentConfig;
+    const budget = externalBudget(config, this.p.ledger.remainingUsd);
+    if (budget === undefined) {
+      o.log(`${this.p.problemId} [M12] the coding agent is not given ${request.name}: the problem's allowance does not cover its budget of $${config.budgetUsd ?? 0}`);
+      return undefined;
+    }
+    const bench = await o.benches.workbenchFor(request.claimId, false, signal);
+    const ran = await runChild(
+      {
+        kind: "hole",
+        goal: { claimId: request.claimId },
+        parent: { problemId: this.p.problemId },
+        ledger: budget.budgetUsd !== undefined ? { capUsd: budget.budgetUsd } : {},
+        tools: ["coding-agent"],
+        output: "model_call.finished",
+        resumeKey: `external:${this.p.problemId}:${request.key}`,
+        resume: "run",
+      },
+      { journal: o.journal, ledger: this.p.ledger },
+      (child) =>
+        externalHoleSession(
+          { config, journal: o.journal, blobs: o.blobs, problemId: this.p.problemId, ledger: child.ledger, bench, actor, signal, log: (text) => o.log(`${this.p.problemId} [M12] ${text}`) },
+          request,
+          budget,
+        ),
+      { statusOf: (result) => (result.stop === "aborted" ? { status: "stopped", reason: "aborted" } : { status: "done" }) },
+    );
+    if (ran.skipped) throw new Error(`the coding agent's session ${request.key} was skipped, which its spec does not allow`);
+    return ran.value;
   }
 
   /**

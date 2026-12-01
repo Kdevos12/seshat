@@ -81,6 +81,8 @@ export const CLI_OPTIONS = {
   prose: { type: "boolean" },
   "no-check": { type: "boolean" },
   sketch: { type: "string" },
+  "external-agent": { type: "string" },
+  "external-agent-config": { type: "string" },
   "lean-search": { type: "boolean" },
   consult: { type: "string" },
   role: { type: "string", multiple: true },

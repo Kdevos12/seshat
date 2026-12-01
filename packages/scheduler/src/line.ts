@@ -7,7 +7,7 @@ import {
 import { LeanMeta } from "@seshat/lean-meta";
 import { frozenLemmas, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, quotedSketch, sketchOfNodes } from "@seshat/memory";
 import {
-  type Briefing, completeJson, type FinishedAttempt, type HoleSessionResult, isInterrupted, JsonAnswerError, type JsonObject, type Line, LINE_TITLES, type ProblemContext, type ScheduledTask, type TaskEnd, type TaskInfo,
+  type Briefing, completeJson, type ExternalSession, type FinishedAttempt, type HoleSessionRequest, type HoleSessionResult, isInterrupted, JsonAnswerError, type JsonObject, type Line, LINE_TITLES, type ProblemContext, type ScheduledTask, type TaskEnd, type TaskInfo,
 } from "@seshat/lines";
 import { GivenClause, type Clause } from "./kernel.ts";
 import { boundHistory, cutHeader, escapeRegExp, hasHole, readWork, stubsRegion, stubOf, type Dependency } from "./hole-work.ts";
@@ -1186,6 +1186,23 @@ export function createM12Line(): Line {
     ].filter((line) => line !== "").join("\n\n");
   }
 
+  /**
+   * Whether a hole whose sessions are spent goes to the external coding agent (plan change EA3) before its task fails: the run gives one
+   * (`externalHole`), the problem's money and signal allow it, the claim has had no external session and the problem fewer than `maxHoles`,
+   * the hole's last verdict is `too_hard` for a reason other than the budget, nothing suspects it false, and it sits past DP7's limit
+   * (`nestingOf` above `redraftDepth`: it can have no local redraft of its own).
+   */
+  function externalDue(problem: ProblemContext, s: Settings, claimId: string): boolean {
+    const hook = problem.externalHole;
+    if (hook === undefined || problem.signal.aborted || problem.budget.exhausted) return false;
+    const records = sessionRecords(problem);
+    if (records.some((r) => r.claimId === claimId && r.external !== undefined) || records.filter((r) => r.external !== undefined).length >= hook.maxHoles) return false;
+    const last = verdictsOf(problem, claimId).at(-1);
+    if (last?.verdict !== "too_hard" || last.reason === "budget") return false;
+    if (problem.memory.nodes(SUSPECT_FALSE_KIND, { claimId }).some((n) => (n.data as { problemId?: string }).problemId === problem.problemId)) return false;
+    return nestingOf(problem, claimId) > s.redraftDepth;
+  }
+
   /** A hole's work with tools (CA10, CA11): pre-flight, then sessions on the small file, each ending with a verdict. */
   async function innerHole(problem: ProblemContext, work: Work, s: Settings, task: TaskInfo, owner: string, info: HoleInfo): Promise<TaskEnd> {
     const claimId = info.claimId;
@@ -1204,7 +1221,10 @@ export function createM12Line(): Line {
       const mine = sessionRecords(problem).filter((r) => r.taskId === task.taskId);
       // A hole whose last session was cut by its turns gets more sessions, under the same caps (plan changes LP5, VL3): its work was going on when the limit came.
       const limit = holeSessionLimit(s.holeContinuation, sessions, mine);
-      if (mine.length >= limit) return { ended: "failed", reason: `${owner} used its ${limit} hole session${limit === 1 ? "" : "s"} without a proof` };
+      const spent = `${owner} used its ${limit} hole session${limit === 1 ? "" : "s"} without a proof`;
+      // Past its sessions, a hole at DP7's limit goes to the external coding agent once (EA3), as one more session.
+      const external = mine.length >= limit;
+      if (external && !externalDue(problem, s, claimId)) return { ended: "failed", reason: spent };
       if (problem.signal.aborted) return { ended: "failed", reason: "the problem ended" };
       if (problem.budget.exhausted) return { ended: "failed", reason: "the problem's budget ran out" };
       const early = await preflight(problem, work, task, info);
@@ -1217,23 +1237,37 @@ export function createM12Line(): Line {
       const failures = mine.map((r) => clip(`- session ${r.session}: ${r.reasons.join("; ") || "no proof"}`, 300));
       const prompt = holePrompt(problem, work, s, info, claim?.statement ?? "", session, limit, turns, failures, step);
       let result: HoleSessionResult;
+      let externalInfo: ExternalSession | undefined;
       try {
-        result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({
-          claimId, prompt, turns, key: sessionId, name: info.name,
-          done: (submission, report) => readWork(submission, report, info.deps).done,
-        });
+        const done = (submission: Parameters<HoleSessionRequest["done"]>[0], report: Parameters<HoleSessionRequest["done"]>[1]) => readWork(submission, report, info.deps).done;
+        if (external) {
+          const errors = (mine.at(-1)?.reasons ?? []).slice(0, 3);
+          const handed = await (problem.externalHole as NonNullable<ProblemContext["externalHole"]>).session({ claimId, name: info.name, key: sessionId, aux: stubsRegion(info.deps), ...(step !== undefined ? { step } : {}), errors, done });
+          if (handed === undefined) return { ended: "failed", reason: `${spent}; the coding agent was not given it (the problem's allowance does not cover its budget)` };
+          const { external: about, ...rest } = handed;
+          externalInfo = about;
+          result = rest;
+        } else {
+          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({ claimId, prompt, turns, key: sessionId, name: info.name, done });
+        }
       } catch (error) {
         if (isInterrupted(error)) throw error;
         if (problem.signal.aborted || problem.budget.exhausted) return { ended: "failed", reason: problem.signal.aborted ? "the problem ended" : "the problem's budget ran out" };
-        const failed: SessionRecord = { problemId: problem.problemId, taskId: task.taskId, claimId, session, ok: false, usd: 0, reasons: [clip(error instanceof Error ? error.message : String(error), 160)], stop: "error" };
+        const why = clip(error instanceof Error ? error.message : String(error), 160);
+        // An external session that failed is recorded as one, so that the hole is not handed over again.
+        const failed: SessionRecord = { problemId: problem.problemId, taskId: task.taskId, claimId, session, ok: false, usd: 0, reasons: [why], stop: "error", ...(external ? { external: { agent: "", transport: "", rounds: 0, reason: why } } : {}) };
         problem.memory.recordNode({ kind: SESSION_KIND, claimId, data: { ...failed } });
+        if (external) return { ended: "failed", reason: `${spent}; the coding agent failed: ${why}` };
         continue;
       }
       if ((result.stop === "aborted" || result.stop === "budget") && (problem.signal.aborted || problem.budget.exhausted)) return { ended: "failed", reason: problem.signal.aborted ? "the problem ended" : "the problem's budget ran out" };
 
       // A session that ended in an error (a model or Lean outage) with nothing to show is an error, not a verdict: no `hole_verdict` node, and the session is tried again.
       if (result.stop === "error" && !result.accepted && !result.finished && result.verdict === undefined) {
-        const failed: SessionRecord = { problemId: problem.problemId, taskId: task.taskId, claimId, session, ok: false, usd: result.usd, reasons: ["the session ended in an error (the model or Lean could not be reached)"], stop: "error", turns: result.turns };
+        const failed: SessionRecord = {
+          problemId: problem.problemId, taskId: task.taskId, claimId, session, ok: false, usd: result.usd, reasons: [externalInfo !== undefined ? `the coding agent could not run: ${clip(externalInfo.reason ?? "", 120)}` : "the session ended in an error (the model or Lean could not be reached)"], stop: "error", turns: result.turns,
+          ...(externalInfo !== undefined ? { external: externalInfo } : {}),
+        };
         problem.memory.recordNode({ kind: SESSION_KIND, claimId, data: { ...failed } });
         problem.log(`${owner} on ${info.name}, hole session ${session}: error`);
         continue;
@@ -1272,7 +1306,11 @@ export function createM12Line(): Line {
       } else {
         if (result.verdict?.verdict === "proved") reasons.push("the prover said proved, but its last check does not show it");
         else if (reading !== undefined && !reading.done && reading.reason !== undefined) reasons.push(reading.reason);
-        reasons.push(result.verdict === undefined ? `the session ended (${result.stop}) with no verdict` : `the prover said ${result.verdict.verdict}`);
+        reasons.push(
+          externalInfo !== undefined
+            ? `the coding agent's proof was not accepted: ${externalInfo.reason ?? "no reason given"}`
+            : result.verdict === undefined ? `the session ended (${result.stop}) with no verdict` : `the prover said ${result.verdict.verdict}`,
+        );
       }
       const record: SessionRecord = {
         problemId: problem.problemId, taskId: task.taskId, claimId, session, ok: verdict === "proved" && workRecord.workDone !== true, usd: result.usd,
@@ -1280,10 +1318,11 @@ export function createM12Line(): Line {
         ...(verdict === "too_hard" ? { reason: tooHardReason(result) } : {}),
         ...(negationValidated ? { negationValidated: true } : {}), ...(result.verdict?.argument !== undefined ? { argument: clip(result.verdict.argument, 400) } : {}),
         ...(result.progress !== undefined ? { progress: result.progress } : {}),
+        ...(externalInfo !== undefined ? { external: externalInfo } : {}),
       };
       problem.memory.recordNode({ kind: SESSION_KIND, claimId, data: { ...record } });
       repairVerdicts(problem);
-      problem.log(`${owner} on ${info.name}, hole session ${session}: ${verdict}`);
+      problem.log(`${externalInfo !== undefined ? `the coding agent ${externalInfo.agent}` : owner} on ${info.name}, hole session ${session}: ${verdict}`);
       if (negationValidated) return { ended: "failed", reason: `the hole ${info.name} is false: Lean accepted a proof of its negation` };
       if (verdict === "proved") {
         await soft(problem, "propagation", () => propagate(problem, work));

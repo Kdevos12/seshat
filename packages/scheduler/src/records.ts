@@ -113,6 +113,8 @@ export interface SessionRecord {
   argument?: string;
   /** A hole session: Lean's errors plus `sorry` at its first and last check that Lean ran (`HoleSessionResult.progress`). */
   progress?: { first: number; last: number };
+  /** The session was the external coding agent's (plan change EA3): which agent, over which transport, its rounds and what it reported of its cost. */
+  external?: { agent: string; transport: string; rounds: number; usage?: { usd: number; tokens?: number }; unmetered?: boolean; reason?: string };
 }
 
 /** The pre-flight of a hole, before any paid session (CA11): what the battery, `plausible` and the battery on the negation found. An evidence node. */

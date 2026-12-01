@@ -94,6 +94,7 @@ import { type RestartsConfig, resolveRestarts, restartsConfigProblems } from "./
 import { checkLeanDraft, leanDraft, type LeanDraftConfig, type LeanDraftDeps } from "./lean-draft.ts";
 import { checkSorryBattery, type SorryBatteryConfig } from "./sorry-battery.ts";
 import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
+import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
 import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
 import { checkInformalFirst, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
@@ -192,6 +193,13 @@ export interface RunConfig {
    * Absent: off.
    */
   longProof?: LongProofConfig;
+  /**
+   * The external coding agent on a hole (plan change EA3, documentation/scheduler.md, "An external coding agent at the maximum depth"): under `longProof`, a hole
+   * of M12 whose sessions ended `too_hard` past DP7's limit (not for the budget, not suspected false) is handed to this agent, through the `coding-agent`
+   * builder's job `hole`, at most `maxHoles` per problem (default 1); its proof goes through `validate`, its last message is quoted data. The agent's settings
+   * as in `config/library-builder.json`, with `rounds` (ACP, default 2), `timeoutSec` (default 900), `budgetUsd` and `allowUnmetered`. Absent: off.
+   */
+  externalAgent?: ExternalAgentConfig;
   /** The prompt cache retention asked of the provider with every request of a session; absent: the provider's own default. */
   cacheRetention?: CacheRetention;
   /**
@@ -553,6 +561,7 @@ export function checkConfig(config: RunConfig): string[] {
   if (config.budgetShare !== undefined && !(config.budgetShare > 0)) problems.push(`budgetShare must be above 0, got ${config.budgetShare}`);
   problems.push(...frontierConfigProblems(config.frontier));
   problems.push(...longProofConfigProblems(config.longProof, config.triage === true, (config.lines ?? []).includes("M12") && config.lineOptions?.M12?.blueprints === true));
+  problems.push(...externalAgentProblems(config.externalAgent, { longProof: config.longProof !== undefined, blueprints: (config.lines ?? []).includes("M12") && config.lineOptions?.M12?.blueprints === true }));
   problems.push(...restartsConfigProblems(config.restarts));
   problems.push(...campaignConfigProblems(config.campaign));
   if (config.campaign !== undefined && config.horizon !== "campaign") problems.push("campaign settings go with horizon campaign");
@@ -1018,6 +1027,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       ...(config.leanDraft !== undefined ? { leanDraft: { ...config.leanDraft } } : {}),
       ...(config.triage === true ? { triage: true } : {}),
       ...(config.longProof !== undefined ? { longProof: { ...config.longProof } } : {}),
+      // The agent, its transport and its caps; never its command, sandbox or variables, which may hold a key.
+      ...(config.externalAgent !== undefined ? { externalAgent: externalAgentRecord(config.externalAgent) } : {}),
       ...(config.stateCard === true ? { stateCard: true } : {}),
       ...(config.consolidation === true ? { consolidation: true } : {}),
       ...(config.budgetRounds === true ? { budgetRounds: true } : {}),
@@ -1203,6 +1214,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       log,
       seed: config.seed ?? runId,
       ...(config.longProof !== undefined ? { longProof: true } : {}),
+      ...(config.externalAgent !== undefined ? { externalAgent: config.externalAgent } : {}),
       transcript,
       ...(leanSearch !== undefined ? { leanSearch } : {}),
       // The lines get the run's battery, or the default one under `longProof` (the draft's steps, DP1, and the hole sessions, DP4).

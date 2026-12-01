@@ -79,6 +79,8 @@ export interface HoleJobResult {
   usd?: number;
   /** The agent reported no cost. */
   unmetered: boolean;
+  /** The agent was stopped at the time limit (its file was judged all the same). */
+  timedOut?: boolean;
   command: string[];
   output: string;
   ms: number;
@@ -241,6 +243,7 @@ export async function runHoleJob(o: HoleJobOptions): Promise<HoleJobResult> {
       ...(message !== undefined && message !== "" ? { lastMessage: message } : {}),
       ...(usd !== undefined ? { usd } : {}),
       unmetered: usd === undefined,
+      ...(ran.timedOut ? { timedOut: true } : {}),
       ...(ran.acp !== undefined ? { acp: ran.acp } : {}),
     };
     if (ran.aborted || aborted()) return failed("the job was aborted", extra);

@@ -360,6 +360,55 @@ export interface ProblemContext {
    * `recorded: true` for lemmas an `accepted_lemmas` node holds already (a resumed run), which that node is not given again. Only M12 gets it, with its option `freeze`; it makes no claim's status. Absent in a context an older caller builds.
    */
   lock?: (lemmas: string, options?: { recorded?: boolean }) => Promise<boolean>;
+  /**
+   * The external coding agent on a hole (plan change EA3, `RunConfig.externalAgent`, documentation/scheduler.md, "An external coding agent at the maximum depth"):
+   * M12 hands it a hole whose sessions ended `too_hard` past DP7's limit, at most `maxHoles` per problem. Its proof is checked on the claim's own workbench as a
+   * hole session's is; its text is quoted data. Only M12 gets it, and only under `longProof`. Absent: off, and M12 does what it did.
+   */
+  externalHole?: ExternalHole;
+}
+
+/** The external coding agent as M12 sees it (plan change EA3). */
+export interface ExternalHole {
+  /** The most holes of one problem handed over. */
+  maxHoles: number;
+  /** Runs the agent on the hole; undefined when the hole was not handed over (the problem's allowance does not cover the agent's budget). */
+  session: (request: ExternalHoleRequest) => Promise<ExternalHoleResult | undefined>;
+}
+
+/** What the agent is given: the hole's claim and name, the lemmas it may use (the AUX region, as stubs), its informal step and its last errors. */
+export interface ExternalHoleRequest {
+  claimId: string;
+  name: string;
+  /** Names the session in the journal (`<task>:<session>`). */
+  key: string;
+  /** The AUX region of the hole's file: the lemmas it may use, with the proof `sorry`. */
+  aux: string;
+  /** The informal step the hole formalizes, unchecked. */
+  step?: string;
+  /** The first lines of the last errors of its sessions. */
+  errors: readonly string[];
+  /** The line's rule on a check: true when the work is done (as `HoleSessionRequest.done`). */
+  done: (submission: Submission, report: ValidationReport) => boolean;
+}
+
+/** What the agent's session was, for the `m12_session` record: a fact about the job, never a verdict. */
+export interface ExternalSession {
+  agent: string;
+  transport: string;
+  /** Prompts sent. */
+  rounds: number;
+  /** The cost the agent reported, in dollars, and the tokens it said it used. */
+  usage?: { usd: number; tokens?: number };
+  /** The agent reported no cost. */
+  unmetered?: boolean;
+  /** How the job ended, in a line. */
+  reason?: string;
+}
+
+/** A hole session's result, from the agent: `verdict` is `too_hard` with its screened last message as `argument` when no proof was accepted. */
+export interface ExternalHoleResult extends HoleSessionResult {
+  external: ExternalSession;
 }
 
 /** What a hole session is asked: the claim whose small file it works on, and the only context it has. */

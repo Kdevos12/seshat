@@ -53,6 +53,8 @@ export interface SolveFlags extends DoctorFlags {
   leanSearch?: boolean;
   /** `--consult MODEL` (beta, plan change NL3): `RunConfig.consult` on top of the defaults set (it is in none of them). */
   consult?: NonNullable<RunConfig["consult"]>;
+  /** `--external-agent NAME` with `--external-agent-config FILE` (plan change EA3): `RunConfig.externalAgent` on top of the defaults set (it is in none of them). */
+  externalAgent?: NonNullable<RunConfig["externalAgent"]>;
   /** `--sketch FILE` (CA14): a person's informal proof or hint, read from the file (at most 20 000 characters); journaled once as a hint under the person's name. */
   sketch?: string;
   /** `--role ROLE=MODEL`, `--role-setting ROLE.KEY=VALUE` (CA15, CA23): `RunConfig.roles` on top of the defaults set (it is in none of them). */
@@ -339,6 +341,7 @@ export function solveSettings(flags: SolveFlags, file: Settings | undefined): { 
     ...(flags.consolidation === true ? { consolidation: true } : {}),
     ...(flags.consult !== undefined ? { consult: flags.consult } : {}),
     ...(flags.roles !== undefined ? { roles: flags.roles } : {}),
+    ...(flags.externalAgent !== undefined ? { externalAgent: flags.externalAgent } : {}),
     ...(flags.horizon !== undefined ? { horizon: flags.horizon } : {}),
     ...(flags.human !== undefined ? { human: flags.human } : {}),
   };

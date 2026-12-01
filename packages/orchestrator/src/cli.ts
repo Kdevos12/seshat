@@ -31,7 +31,8 @@ import { addCommand, packsCommand, removeCommand } from "./packs-command.ts";
 import { libraryExportCommand } from "./library-command.ts";
 import { measureRun } from "./measures.ts";
 import { DEFAULT_LIBRARY_REGISTRY, libraryDefinitionsCommand, libraryDeprecateCommand, libraryReviewCommand, registryExists } from "./library-registry.ts";
-import { libraryBuildCommand, libraryGapsCommand, LibraryBuilderConfigError } from "./library-build-command.ts";
+import { expandEnv, libraryBuildCommand, libraryGapsCommand, LibraryBuilderConfigError } from "./library-build-command.ts";
+import type { ExternalAgentConfig } from "./external-agent.ts";
 import { buildReport, renderRunReport } from "./report.ts";
 import { commandHelp, shortHelp } from "./help.ts";
 import { certificatesCommand } from "./certificate-pass.ts";
@@ -105,7 +106,7 @@ const usage = `usage:
   harness campaign --resume RUN_DIR | --watch RUN_DIR   (take up a campaign whose supervisor ended; the watchdog restarts it with a backoff)
               (a run that continues alone: turns that do not wait, the digest campaign/digest.md after each; documentation/campaign.md)
   harness solve STATEMENT|FILE [--horizon episode] [--human consortium] [--max-usd X] [--model PROVIDER/ID] [--out DIR] [--as NAME] [--yes] [--lean | --prose] [--host HOST]
-              [--turn-usd X] [--lines ID,...] [--lean-search] [--consult PROVIDER/ID [--consult-calls N] [--consult-tokens N]] [--role ROLE=PROVIDER/ID]... [--role-setting ROLE.KEY=VALUE]... [--sketch FILE] [--consolidation] [--offpeak [--offpeak-max-wait MINUTES]] [--no-check] [--ask-stdin] [--defaults v1|v2] [--settings FILE] [--quiet]
+              [--turn-usd X] [--lines ID,...] [--lean-search] [--consult PROVIDER/ID [--consult-calls N] [--consult-tokens N]] [--role ROLE=PROVIDER/ID]... [--role-setting ROLE.KEY=VALUE]... [--sketch FILE] [--external-agent NAME [--external-agent-config FILE]] [--consolidation] [--offpeak [--offpeak-max-wait MINUTES]] [--no-check] [--ask-stdin] [--defaults v1|v2] [--settings FILE] [--quiet]
               [--tool ID ...] [--auto-tool] [--intake] [--lit] [--private] [--intake-usd X]
               [--no-intake] [--no-auto-tool] [--no-lean-search] [--no-tool lean.lsp]
   harness doctor [--host HOST] [--model PROVIDER/ID] [--no-write | --rewrite] [--agents]
@@ -180,6 +181,10 @@ outer sessions), planner (the refinement rounds), hole (the hole sessions), veri
 progress); KEY is temperature, topP or thinking (escalation: maxShare). A role not named has the run's model and settings. Example: --role planner=PROVIDER/ID --role-setting planner.temperature=0.2.
 --sketch FILE (solve; documentation/human.md, "A person's sketch"): your own informal proof or hint, in a text file of at most 20000 characters. It is journaled once as a hint under your name (--as), shown to the first
 briefing of the outer prover in a section "A sketch from NAME" and to the planner's prompt when the scheduler refines, as unchecked data; it never sets a status. It goes with one statement.
+--external-agent NAME with --external-agent-config FILE (solve; documentation/scheduler.md, "An external coding agent at the maximum depth"): under longProof and M12's blueprints, a hole whose
+sessions ended too hard at the local redraft's limit (not for the budget, not suspected false) is handed once to this coding agent (claude-code, codex, opencode, agy, pi, gemini, hermes, goose) in a file of
+its own; only its proof may change, and it goes through validate. FILE is a JSON object of the agent's settings as in config/library-builder.json (a sandbox command or unsandboxed: true is required) with
+maxHoles (1), rounds (2), timeoutSec (900), budgetUsd and allowUnmetered (an agent that reports no cost is refused without it). Off when absent.
 --packet-mode chooses how a line's context packet becomes requests (documentation/lines.md, "Packet modes"): prefix_tail
 (the default: a frozen prefix and a tail compiled for each request), append_only (the packet once, then the session's own history,
 never rewritten) or recompiled (the measurement arm of the frozen prefix).
@@ -387,6 +392,34 @@ function number(name: string, value: string | undefined, fallback: number | unde
   const parsed = Number(value);
   if (value.trim() === "" || !Number.isFinite(parsed)) throw new UsageError(`--${name} must be a number, got ${JSON.stringify(value)}`);
   return parsed;
+}
+
+/**
+ * `--external-agent NAME` with `--external-agent-config FILE` (plan change EA3): the agent's settings and caps as the file writes them (`${env:NAME}`
+ * expanded, as in config/library-builder.json), with `agent` set to NAME; undefined when the flag is absent. The run's setup checks them.
+ */
+function externalAgentFlag(): ExternalAgentConfig | undefined {
+  const file = values["external-agent-config"];
+  if (values["external-agent"] === undefined) {
+    if (file !== undefined) throw new UsageError("--external-agent-config goes with --external-agent NAME");
+    return undefined;
+  }
+  let settings: Record<string, unknown> = {};
+  if (file !== undefined) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      throw new UsageError(`--external-agent-config: cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new UsageError(`--external-agent-config: ${file} must hold a JSON object`);
+    try {
+      settings = expandEnv(raw) as Record<string, unknown>;
+    } catch (error) {
+      throw new UsageError(`--external-agent-config: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { ...settings, agent: values["external-agent"] } as ExternalAgentConfig;
 }
 
 /** `--consult MODEL` with `--consult-calls` and `--consult-tokens` (plan change NL3): the setting, or undefined when the flag is absent. */
@@ -795,6 +828,7 @@ async function run(): Promise<number> {
   if (values.checkout === undefined) throw new UsageError("run needs --checkout: a checkout of the bench's repository");
   if (values.model === undefined) throw new UsageError("run needs --model PROVIDER/ID or SESHAT_MODEL (harness models lists them)");
   if (values.sketch !== undefined) throw new UsageError("--sketch is for harness solve: a sketch goes with one statement of your own");
+  if (values["external-agent"] !== undefined || values["external-agent-config"] !== undefined) throw new UsageError("--external-agent is for harness solve; harness run takes externalAgent in a settings file (--settings)");
   const thinking = (values.thinking ?? DEFAULT_CONFIG.thinkingLevel) as ThinkingLevel;
   if (!THINKING_LEVELS.includes(thinking)) throw new UsageError(`--thinking must be one of ${THINKING_LEVELS.join(", ")}`);
   const consortium = consortiumFlags();
@@ -1224,6 +1258,7 @@ async function solve(campaign?: NonNullable<SolveFlags["campaign"]>): Promise<nu
       leanSearch: values["lean-search"] === true,
       ...(consultFlag() !== undefined ? { consult: consultFlag() as ConsultConfig } : {}),
       ...(rolesFlags() !== undefined ? { roles: rolesFlags() as RolesConfig } : {}),
+      ...(externalAgentFlag() !== undefined ? { externalAgent: externalAgentFlag() as ExternalAgentConfig } : {}),
       consolidation: values.consolidation === true,
       ...(offpeakFlags() !== undefined ? { offpeak: offpeakFlags() as NonNullable<RunConfig["offpeak"]> } : {}),
       ...(lines !== undefined ? { lines } : {}),
