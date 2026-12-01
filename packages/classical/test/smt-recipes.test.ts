@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BlobStore, Journal } from "@seshat/core";
 import { type HostProfile, loadCatalog, Registry, runContract } from "@seshat/registry";
-import { chcScript, findInvariant, findOptimum, optimumScript, parseOptimumSpec, parseTransitionSystem, readInvariant, readOptimum, readSexps, screenSmtLib, type SmtCall, type SmtOutput, z3Factory } from "../src/index.ts";
+import { chcScript, findInvariant, findOptimum, type LinFormula, linLean, optimumScript, optimumStatement, parseOptimumSpec, parseTransitionSystem, readInvariant, readOptimum, readSexps, screenSmtLib, type SmtCall, type SmtOutput, z3Factory } from "../src/index.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 
@@ -97,6 +97,13 @@ describe("the Optimize recipe (plan change CX7)", () => {
     const low = readOptimum(min, sat("(objectives\n (obj (- 4))\n)\n(\n  (define-fun s0 () Int\n    (- 4))\n)"));
     assert.equal(low.answer, "optimum");
     assert.equal(low.statement, ": (∃ y : Int, (y ≥ (-4 : Int)) ∧ y = (-4 : Int)) ∧ (∀ y : Int, (y ≥ (-4 : Int)) → (-4 : Int) ≤ y)");
+  });
+
+  it("types a comparison of numerals alone as Int, as SMT-LIB reads it, so that Lean does not read it in ℕ", () => {
+    const q = parseOptimumSpec({ name: "k", vars: ["y"], constraints: ["(<= (- 0 1) y)", "(>= (- 0 1) (- 0 2))"], objective: "(- 1 2)", sense: "maximize" }, "k");
+    assert.equal(linLean(q.constraints[0] as LinFormula, ["y"]), "((0 - 1) ≤ y)");
+    assert.equal(linLean(q.constraints[1] as LinFormula, ["y"]), "(((0 - 1) : Int) ≥ (0 - 2))");
+    assert.equal(optimumStatement(q, -1n), ": (∃ y : Int, ((0 - 1) ≤ y) ∧ (((0 - 1) : Int) ≥ (0 - 2)) ∧ ((1 - 2) : Int) = (-1 : Int)) ∧ (∀ y : Int, ((0 - 1) ≤ y) → (((0 - 1) : Int) ≥ (0 - 2)) → ((1 - 2) : Int) ≤ (-1 : Int))");
   });
 
   it("gives nothing for an unbounded optimum, a point that breaks a constraint or misses the value, or a malformed answer", () => {

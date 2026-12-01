@@ -154,6 +154,15 @@ export function linSmt(x: LinTerm | LinFormula): string {
 
 const LEAN_CMP = { "<=": "≤", "<": "<", ">=": "≥", ">": ">", "=": "=" } as const;
 
+/** Whether a term reads a variable: one that does not is all numerals, which Lean would read in `ℕ` (where `0 - 1 = 0`). */
+const readsVariable = (x: LinTerm): boolean => x.t === "var" || (x.t !== "num" && x.a.some(readsVariable));
+
+/** The Lean text of a term typed as `Int` even when it has no variable to fix its type. */
+function intLean(x: LinTerm, names: readonly string[]): string {
+  const text = linLean(x, names);
+  return readsVariable(x) || (x.t === "num" && x.v < 0n) ? text : `(${text} : Int)`;
+}
+
 /** The Lean text of a term or formula over `Int`, from integers and the given names only (`x'` after the step). */
 export function linLean(x: LinTerm | LinFormula, names: readonly string[]): string {
   const go = (y: LinTerm | LinFormula): string => linLean(y, names);
@@ -167,7 +176,8 @@ export function linLean(x: LinTerm | LinFormula, names: readonly string[]): stri
     case "const":
       return x.v ? "True" : "False";
     case "cmp":
-      return `(${go(x.a)} ${LEAN_CMP[x.op]} ${go(x.b)})`;
+      // A comparison of numerals alone is typed `Int`, as SMT-LIB reads it, not `ℕ`.
+      return `(${readsVariable(x.a) || readsVariable(x.b) ? go(x.a) : intLean(x.a, names)} ${LEAN_CMP[x.op]} ${go(x.b)})`;
     case "and":
     case "or":
       return x.a.length === 0 ? (x.f === "and" ? "True" : "False") : x.a.length === 1 ? go(x.a[0] as LinFormula) : `(${x.a.map(go).join(x.f === "and" ? " ∧ " : " ∨ ")})`;
@@ -388,7 +398,7 @@ export function invariantStatement(sys: ParsedSystem, inv: LinFormula): string {
 /** The Lean statement an optimum makes: a point under the constraints reaches it, and none does better. Screened. */
 export function optimumStatement(q: ParsedOptimum, value: bigint): string {
   const v = q.spec.vars;
-  const obj = linLean(q.objective, v);
+  const obj = intLean(q.objective, v);
   const val = linLean({ t: "num", v: value }, v);
   const cs = q.constraints.map((c) => linLean(c, v));
   const bound = q.spec.sense === "maximize" ? `${obj} ≤ ${val}` : `${val} ≤ ${obj}`;

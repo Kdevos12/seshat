@@ -273,6 +273,12 @@ describe("(c) sums of squares", () => {
     const indefinite = await sosCandidates(goalOf("(a b : ℝ) : 3 * a * b ≤ a ^ 2 + b ^ 2"), new FakeCompute(() => JSON.stringify({ status: "Solved", x: [1, -1.5, 1, 0] })), call);
     assert.equal(indefinite.candidates.length, 0);
     assert.match(indefinite.note ?? "", /no rounding/);
+    // `Near` is rounded too, and the exact LDLᵀ still decides: an indefinite answer gives nothing, a good one a candidate.
+    const nearBad = await sosCandidates(goalOf("(a b : ℝ) : 3 * a * b ≤ a ^ 2 + b ^ 2"), new FakeCompute(() => JSON.stringify({ status: "Near", x: [1, -1.5, 1, -0.0005] })), call);
+    assert.equal(nearBad.candidates.length, 0);
+    assert.match(nearBad.note ?? "", /no rounding/);
+    const nearGood = await sosCandidates(goal, new FakeCompute((_, data) => gramAnswer(data, [[{ "1,0": 1, "0,1": -1 }]]).replace('"Solved"', '"Near"')), call);
+    assert.ok(nearGood.candidates.length > 0);
   });
   it("makes no candidate of an answer a little off for a goal that is false by a little", async () => {
     // a² + b² - 2ab - 1/1000 is negative at a = b = 0. The answer is (a - b)²'s Gram matrix, 10⁻³ from the one the linear

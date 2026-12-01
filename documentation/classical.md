@@ -386,7 +386,8 @@ no capability and no engine: z3's Spacer and Optimize engines were already in th
 One small syntax tree carries every formula: integers, the given variables, `+ - *`, the comparisons, `and or not =>`,
 `true` and `false`. The user's text and z3's answer are both read into it (`readSexps` takes atoms and parentheses
 only: no string, quoted symbol, comment or keyword), and the SMT-LIB (the variables as `s0`, `t0`, never as the user
-named them) and the Lean text (over `Int`, from integers and the given names only) are both written from it. Anything
+named them) and the Lean text (over `Int`, from integers and the given names only; a comparison or an objective of numerals
+alone is written `(… : Int)`, so that Lean does not read it in `ℕ`, where `0 - 1 = 0`) are both written from it. Anything
 outside the tree, a `let`, an `ite`, a quantifier, `div` or `mod`, another definition beside `inv`, a model point that
 breaks a constraint, is the answer `malformed` with its reason, and gives nothing. Every Lean statement then goes
 through the strict screen (`assertLeanSafe`) and, in the line, `statementProblem` again before it is a claim.
