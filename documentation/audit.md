@@ -71,9 +71,30 @@ dossiers. Nothing is guessed: a number the journal does not hold is "not recorde
 A second table, "success against reference length", buckets the problems by reference lines (`<30`, `30-99`, `100-299`, `>=300`, and `no reference`) and
 gives certified over total for each bucket and the median Seshat lines of the certified ones with a recorded file.
 
-**`length.json`** is written next to `audit.md`: `{ "records": [...] }`, one record per problem with the fields above, plus `arm` (`run`, or the arm's name
-for an ablation directory) and `runId`, so that records of several runs can be concatenated and pooled. An ablation directory has one `### Length`
-section per arm in `audit.md` and every arm's records in one `length.json`.
+### Slopes of the run
+
+After the two tables, three numbers for the run (plan change VL2, `plans/plan-change-very-long-proofs.md`), read from the journal and the `lean.check`
+tool runs alone. The two slopes are ordinary least-squares lines, shown with their n; a fit needs 3 points or more and some spread in x, and otherwise
+says which is missing ("too few points to fit", "no spread").
+
+- **Lean seconds per check against the locked prefix's lines.** Every `lean.check` tool run that finished `ok` and whose input blob is in the run
+  directory (inside an attempt or not: a hole session's checks carry none). y is its `durationMs` in seconds; x is the Lean lines of the frozen lemmas
+  (the texts of every `accepted_lemmas` node of the journal, LP3 and DP5) found in the checked code before its AUX marker, so a lemma the prover still has
+  in its AUX region is not counted. A timed-out check is left out: its time is the limit, not Lean's.
+- **Input tokens per request against the frozen links.** Every session response (`attempt.charged`; a response sent again after a transient error is
+  left out) and every one-shot call outside an attempt (`model_call.finished`, `ok`) of a problem. y is its input tokens; x is the lemmas the problem's
+  `accepted_lemmas` nodes held before it in the journal. A lemma locked during a session is recorded at the session's end, so the count lags by that
+  session.
+- **Spend on holes that end false, suspect or abandoned.** The dollars of the `m12_session` records of the holes that end refuted (or with a
+  Lean-checked negation), suspected false (a `suspect_false` node, the hole neither `proved` nor `computed`), or abandoned by a refinement round (a hole of
+  a blueprint a later refinement round's record replaced, among neither the current blueprint's holes nor its redrafts', neither `proved` nor
+  `computed`), a hole counting in the first class that applies; over the spend of the problems that had hole sessions, as the dossier counts it. A
+  local redraft's planner call (DP7) is not tied to its hole and is not counted. Each problem's own figure is its record's `holeWaste` in `length.json`.
+
+**`length.json`** is written next to `audit.md`: `{ "records": [...], "slopes": [...] }`, one record per problem with the fields above, plus `arm` (`run`,
+or the arm's name for an ablation directory) and `runId`, so that records of several runs can be concatenated and pooled; and one `slopes` entry per run
+or arm (`checkSeconds` and `inputTokens`, each `{ n, slope?, intercept?, reason? }`, and `holeWaste`), with the same `arm` and `runId`. An ablation
+directory has one `### Length` section per arm in `audit.md` and every arm's records in one `length.json`.
 
 ## Output tokens by role and kind
 
@@ -109,4 +130,4 @@ the CPU tools of Tasks 78 to 80 (`plans/plan-change-cpu-exploration.md`, "Order 
 ## Tests
 
 `packages/orchestrator/test/audit.test.ts`: a scripted run with a certified and an uncertified problem; an ablation directory with two arms; a reference
-directory; the exploration moves (a journaled and a computed problem, the table); the output-kinds table (`output-kinds.test.ts`: a transcript split by characters, an estimated message, a planner call's unstored thinking, a hole session with and without a transcript) and the hole session's transcript (`hole-session.test.ts`); the length table (a certified proof of known length, an uncertified file with `aux_` lemmas, holes and a timed check, a `.lean` and a `.md` reference, the buckets, `length.json`). Not run against a real run.
+directory; the exploration moves (a journaled and a computed problem, the table); the output-kinds table (`output-kinds.test.ts`: a transcript split by characters, an estimated message, a planner call's unstored thinking, a hole session with and without a transcript) and the hole session's transcript (`hole-session.test.ts`); the length table (a certified proof of known length, an uncertified file with `aux_` lemmas, holes and a timed check, a `.lean` and a `.md` reference, the buckets, `length.json`); the slopes (a simulated run whose planted slopes, 0.25 s per prefix line and 300 tokens per frozen link, are recovered, with a lemma left in the AUX region, a resent response and a timed-out check left out; its refuted, suspected and abandoned holes; a run with too few points and one with no spread). Not run against a real run.
