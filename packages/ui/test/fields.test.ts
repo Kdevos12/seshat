@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RUN_PARAMETERS } from "@seshat/orchestrator";
-import { flatFields, labelOf, lineOptionValues, setLineOption, subJson, subValues } from "../web/src/fields.ts";
+import { argvOf, envOf, envText, flatFields, isMetered, jsonObject, labelOf, lineOptionValues, setJsonPath, setLineOption, subJson, subValues } from "../web/src/fields.ts";
 
 describe("the settings panel's fields (UX9)", () => {
   it("names a key in words, the key itself kept beside it", () => {
@@ -60,5 +60,38 @@ describe("the settings panel's fields (UX9)", () => {
     assert.deepEqual(JSON.parse(setLineOption("", "M3", "limit", "json", '{"n": 2}')), { M3: { limit: { n: 2 } } });
     assert.equal(lineOptionValues("[1]"), undefined, "not an object of objects: the JSON box alone");
     assert.equal(lineOptionValues('{"M1": 3}'), undefined);
+  });
+
+  it("sets and clears one value of a JSON object by its path, keeps the other keys, and drops what is left empty (EA6, MM2)", () => {
+    let text = setJsonPath("", ["agent"], "codex");
+    assert.equal(text, '{"agent":"codex"}');
+    text = setJsonPath(text, ["repo"], "/some/project");
+    text = setJsonPath(text, ["maxHoles"], 2);
+    text = setJsonPath(text, ["acp", "deny"], ["fetch"]);
+    assert.deepEqual(JSON.parse(text), { agent: "codex", repo: "/some/project", maxHoles: 2, acp: { deny: ["fetch"] } });
+    text = setJsonPath(text, ["acp", "deny"], undefined);
+    assert.equal(JSON.parse(text).acp, undefined, "an object left empty is dropped");
+    assert.equal(setJsonPath('{"agent":"codex"}', ["agent"], undefined), "", "nothing left: the setting is not sent");
+    assert.deepEqual(jsonObject(""), {});
+    assert.equal(jsonObject("[1]"), undefined);
+    assert.equal(jsonObject("{bad"), undefined);
+  });
+
+  it("writes the agent's variables as references only, and reads them back (EA6)", () => {
+    assert.deepEqual(envOf("ANTHROPIC_API_KEY, OPENAI_API_KEY=MY_KEY"), { ANTHROPIC_API_KEY: "${env:ANTHROPIC_API_KEY}", OPENAI_API_KEY: "${env:MY_KEY}" });
+    assert.equal(envOf("  , "), undefined, "nothing named: no env");
+    assert.equal(envText({ ANTHROPIC_API_KEY: "${env:ANTHROPIC_API_KEY}", OPENAI_API_KEY: "${env:MY_KEY}" }), "ANTHROPIC_API_KEY, OPENAI_API_KEY=MY_KEY");
+    assert.equal(envText(undefined), "");
+    assert.equal(envText({ KEY: "a value in clear" }), undefined, "a value that is not a reference: the JSON box alone, which the server refuses");
+    assert.deepEqual(argvOf(" bwrap  --ro-bind / / "), ["bwrap", "--ro-bind", "/", "/"]);
+    assert.equal(argvOf("  "), undefined);
+  });
+
+  it("reads whether an agent reports a cost from the server's list, a command of the person's never (EA6)", () => {
+    const choices = { metered: [{ agent: "claude-code", transport: "cli" }] };
+    assert.equal(isMetered({ agent: "claude-code" }, choices), true, "the transport's default is cli");
+    assert.equal(isMetered({ agent: "claude-code", transport: "acp" }, choices), false);
+    assert.equal(isMetered({ agent: "claude-code", command: "my-agent {model}" }, choices), false);
+    assert.equal(isMetered({ agent: "codex" }, choices), false);
   });
 });

@@ -136,6 +136,8 @@ function settingsFile(body: Body, kind: "run" | "solve", inputs: string, runId: 
     if (error instanceof RunSetupError) throw new RequestError(error.message);
     throw error;
   }
+  const keys = agentKeyProblem(settings.values.externalAgent);
+  if (keys !== undefined) throw new RequestError(keys);
   const file = join(inputs, `${runId}.settings.json`);
   return {
     flags: [`--settings=${file}`],
@@ -145,6 +147,22 @@ function settingsFile(body: Body, kind: "run" | "solve", inputs: string, runId: 
     },
     remove: () => rmSync(file, { force: true }),
   };
+}
+
+/**
+ * Why the interface will not write these agent settings to a file (plan change EA6), or undefined: a value of the agent's `env` is where a key goes, so the
+ * interface writes it only as a reference, `${env:NAME}`, that `solve` reads from its environment when it starts; a value in clear is refused, not written.
+ */
+export function agentKeyProblem(agent: unknown): string | undefined {
+  if (agent === undefined || agent === null || typeof agent !== "object") return undefined;
+  const env = (agent as { env?: unknown }).env;
+  if (env === undefined) return undefined;
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return "externalAgent.env is an object of variable names";
+  for (const [name, value] of Object.entries(env as Record<string, unknown>)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `externalAgent.env: ${JSON.stringify(name.slice(0, 40))} is not a variable name`;
+    if (typeof value !== "string" || !/^\$\{env:[A-Za-z_][A-Za-z0-9_]*\}$/.test(value)) return `externalAgent.env.${name}: write it as \${env:NAME}, the variable solve reads when it starts; the interface writes no value of the agent's environment into a file`;
+  }
+  return undefined;
 }
 
 /** The flags of a campaign started from the form (UX15): `campaign: { usdPerDay?, until? }`, or undefined for a plain solve. */

@@ -221,6 +221,21 @@ same in one line (`outsideLine`).
 
 A field left empty is not sent. On start, the request carries `settings`, the filled-in values; `plan` (`commands.ts`) checks them with `parseSettings`, the reader that `harness run|solve --settings FILE` uses ([quickstart.md](quickstart.md#a-settings-file)), and a refusal (an unknown key, a wrong type, a value `checkConfig` rejects) is shown in the form and starts nothing and writes nothing. Otherwise the values are written to `runs/_inputs/RUN_ID.settings.json` (mode 0600, beside the statement, removed again if the command cannot start) and the command gets `--settings=FILE`; the values are never on the command line. No setting chosen: no file and no flag. The tests are `packages/ui/test/settings.test.ts` (the API, the start request, the refusals) and the settings test of `browser.test.ts` (the panel in Chromium, skipped without Playwright).
 
+**External coding agent (EA6).** `externalAgent` ([library-builder.md](library-builder.md#the-connector)) has its own fields in the group
+`lines`, under "More", in a fold named "External coding agent (off)", or "(on: AGENT)" once an agent is chosen. The agent's choice is the
+switch: "Off" empties the setting, so the settings file does not name `externalAgent` at all and is byte for byte the file it was without the
+fold. With an agent: the transport (`cli` by default, or `acp`), the agent's `model` as written, a `command` of the person's, the `sandbox`
+command and `unsandboxed`, the variables the agent gets, the caps `maxHoles`, `rounds`, `timeoutSec` (their defaults as placeholders, from
+`GET /api/parameters`, `externalAgent`) and `budgetUsd`, and `allowUnmetered`. A warning says when the agent reports no cost Seshat can read
+(from the server's list of the default commands that report one, `externalAgentChoices`; a command of the person's never does): its spend is
+not counted, only its time limit stops it, and the run refuses it unless `allowUnmetered` is on. `repo`, `ref` and the ACP settings stay under
+"Edit as JSON", which keeps what the fields do not set. **No key is typed into the panel**: the variables are entered by name (`NAME`, or
+`NAME=OTHER` to pass the variable `OTHER` under the name `NAME`) and written as `${env:NAME}`; `plan` refuses an `env` value that is not such a
+reference (`agentKeyProblem`), so the file under `runs/_inputs` never holds a key in clear. `harness solve` and `harness run` read the
+references from their environment when they read the file (`withAgentKeys` in `settings-file.ts`; a variable that is not set stops the
+command before anything is spent), and the values go to `externalAgent.secrets`, hidden in what the job records, as with
+`--external-agent-config`. The setting still needs `longProof` and line M12 with its option `blueprints`, which `checkConfig` asks for.
+
 ![The settings panel of the start form](images/ui-settings.png)
 
 ## Tests

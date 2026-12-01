@@ -22,7 +22,7 @@ are tested with a fake agent script, a fake `lake` and a fake certifier.
 |---|---|---|---|
 | `fill` | a clone of the environment's project and a spec: items to formalize under `lean/SeshatLib/<Domain>/`, with test lemmas | the gate ([The gate](#the-gate)), then the certifier; nothing gets a claim status | `harness library build SPEC.json` with `builder: "coding-agent"` in `config/library-builder.json` |
 | `port` | the same, for a package with no tag for the pinned toolchain, under `lean/ports/<Package>/` | the same gate, stricter on code that runs while Lean elaborates | the same command |
-| `hole` | one file: a lemma of a run that line M12's sessions could not prove, its proof `sorry` | the job's own gate, then `validate` on the claim's workbench ([The job hole](#the-job-hole)) | `RunConfig.externalAgent`: `harness solve --external-agent NAME --external-agent-config FILE`, or the key `externalAgent` of a settings file (`--settings FILE`) |
+| `hole` | one file: a lemma of a run that line M12's sessions could not prove, its proof `sorry` | the job's own gate, then `validate` on the claim's workbench ([The job hole](#the-job-hole)) | `RunConfig.externalAgent`: `harness solve --external-agent NAME --external-agent-config FILE`, the key `externalAgent` of a settings file (`--settings FILE`), or the fold "External coding agent (off)" of the interface's settings panel ([ui.md](ui.md#settings)) |
 | `compute` | (plan change EA4) | | **Not built.** There is no job `compute` and no `harness agent compute` command yet. |
 
 **Transports.** `transport: "cli"` (the default) runs the agent's non-interactive command with the prompt on standard input;
@@ -63,8 +63,9 @@ run's setup refuses it unless `allowUnmetered: true`, and with it the agent's jo
 unmetered. An unmetered agent is bounded by its time limit alone. A library build has no ledger: it records the reported cost
 and charges it nowhere.
 
-**Keys.** A key is written `${env:NAME}`, never as its value: in `config/library-builder.json` and in the file of
-`--external-agent-config`. The variable is read when the command starts (a variable that is not set stops it), every value it
+**Keys.** A key is written `${env:NAME}`, never as its value: in `config/library-builder.json`, in the file of
+`--external-agent-config`, and in the `externalAgent` of a settings file (the settings panel writes the agent's variables only
+this way, and refuses a value in clear). The variable is read when the command starts (a variable that is not set stops it), every value it
 expanded to is hidden in what is journaled, and `run.started` records the agent, the transport, the caps and the names of `env`'s
 variables only.
 

@@ -1,6 +1,6 @@
 import { AUX_BEGIN, type Journal, type BlobStore, newId, PROOF_BEGIN, PROOF_END, type Submission, type ValidationReport } from "@seshat/core";
 import type { ExternalHoleRequest, ExternalHoleResult } from "@seshat/lines";
-import { type AgentSettings, HOLE_DEFAULTS, type HoleJobFile, type HoleJobResult, reportsCost, runHoleJob, settingsProblem } from "@seshat/library-builder";
+import { AGENTS, type AgentSettings, HOLE_DEFAULTS, type HoleJobFile, type HoleJobResult, reportsCost, runHoleJob, settingsProblem, TRANSPORTS } from "@seshat/library-builder";
 import { quotedSketch, screenProse } from "@seshat/memory";
 import type { Ledger } from "./budget.ts";
 import type { Workbench } from "./problem.ts";
@@ -58,6 +58,19 @@ export function externalAgentProblems(config: ExternalAgentConfig | undefined, c
   if (!context.longProof) problems.push("externalAgent hands over holes at the local redraft's limit: set longProof");
   if (!context.blueprints) problems.push("externalAgent hands over M12's holes: enable line M12 with its option blueprints");
   return problems;
+}
+
+/**
+ * What a settings menu offers for `externalAgent` (plan change EA6): the agents, the transports, the caps' defaults, and the agents whose default command of
+ * a transport reports a cost Seshat reads (`reportsCost`; a command of the person's never does), so that the menu warns of an unmetered agent by this rule.
+ */
+export function externalAgentChoices(): { agents: string[]; transports: string[]; defaults: { maxHoles: number; rounds: number; timeoutSec: number }; metered: Array<{ agent: string; transport: string }> } {
+  return {
+    agents: [...AGENTS],
+    transports: [...TRANSPORTS],
+    defaults: { ...HOLE_DEFAULTS },
+    metered: AGENTS.flatMap((agent) => TRANSPORTS.filter((transport) => reportsCost({ agent, transport })).map((transport) => ({ agent, transport }))),
+  };
 }
 
 /** What `run.started` records of the setting: no command, sandbox or variable value (they may hold a key), the variables' names only. */

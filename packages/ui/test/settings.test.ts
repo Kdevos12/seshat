@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { readSettingsFile, RUN_PARAMETERS, setConfig, settingsFileKeys, solveDefaultsOf, studentLines } from "@seshat/orchestrator";
+import { externalAgentChoices, readSettingsFile, RUN_PARAMETERS, setConfig, settingsFileKeys, solveDefaultsOf, solveSettings, studentLines } from "@seshat/orchestrator";
 import { started, type Started } from "./helpers.ts";
 
 const open: Started[] = [];
@@ -120,5 +120,68 @@ describe("starting a solve with settings", () => {
     }
     assert.equal(inputs(s).length, before, "no file for a refused request");
     assert.equal((await s.call("GET", "/api/jobs")).json().jobs.length, 0, "nothing started");
+  });
+});
+
+describe("the external coding agent of the settings panel (plan change EA6)", () => {
+  const inputs = (s: Started) => (existsSync(join(s.runsDir, "_inputs")) ? readdirSync(join(s.runsDir, "_inputs")) : []);
+  // What the hand-over needs besides the agent: longProof, triage and line M12 with its blueprints.
+  const around = { triage: true, longProof: {}, lines: ["M12"], lineOptions: { M12: { blueprints: true } } };
+  const agent = { agent: "claude-code", transport: "cli", unsandboxed: true, env: { ANTHROPIC_API_KEY: "${env:SESHAT_TEST_AGENT_KEY}" }, maxHoles: 2, rounds: 3, timeoutSec: 600, budgetUsd: 0.5 };
+  const fileOf = (r: { json(): any }) => ((r.json().job.command as string[]).find((a) => a.startsWith("--settings=")) ?? "").slice("--settings=".length);
+
+  it("offers the agents, the transports, the caps' defaults and which default commands report a cost", async () => {
+    const s = await server();
+    const { externalAgent } = (await s.call("GET", "/api/parameters?command=solve")).json() as { externalAgent: ReturnType<typeof externalAgentChoices> };
+    assert.deepEqual(externalAgent, externalAgentChoices());
+    assert.ok(externalAgent.agents.includes("claude-code") && externalAgent.transports.includes("acp"));
+    assert.deepEqual(externalAgent.metered, [{ agent: "claude-code", transport: "cli" }]);
+    assert.deepEqual(externalAgent.defaults, { maxHoles: 1, rounds: 2, timeoutSec: 900 });
+  });
+
+  it("writes externalAgent into the settings file with its ${env:NAME} as typed, and solve reads it, the variable expanded and hidden", async () => {
+    const s = await server();
+    const r = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings: { ...around, externalAgent: agent } });
+    assert.equal(r.status, 201, JSON.stringify(r.json()));
+    const file = fileOf(r);
+    const text = readFileSync(file, "utf8");
+    assert.deepEqual(JSON.parse(text).externalAgent, agent, "the file holds what the panel sent");
+    assert.match(text, /"\$\{env:SESHAT_TEST_AGENT_KEY\}"/, "the reference, not a value");
+    const before = process.env.SESHAT_TEST_AGENT_KEY;
+    process.env.SESHAT_TEST_AGENT_KEY = "value-of-the-test-key";
+    try {
+      const read = readSettingsFile(file, "solve");
+      assert.deepEqual(read.values.externalAgent, { ...agent, env: { ANTHROPIC_API_KEY: "value-of-the-test-key" }, secrets: ["value-of-the-test-key"] });
+      assert.deepEqual(solveSettings({}, read).base.externalAgent, read.values.externalAgent, "solve takes it into its RunConfig");
+      delete process.env.SESHAT_TEST_AGENT_KEY;
+      assert.throws(() => readSettingsFile(file, "solve"), /SESHAT_TEST_AGENT_KEY.*is not set/);
+    } finally {
+      if (before === undefined) delete process.env.SESHAT_TEST_AGENT_KEY;
+      else process.env.SESHAT_TEST_AGENT_KEY = before;
+    }
+  });
+
+  it("with the agent off, writes the file it wrote before: no externalAgent, the same bytes", async () => {
+    const s = await server();
+    const r = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings: { triage: true, budgetShare: 3 } });
+    assert.equal(readFileSync(fileOf(r), "utf8"), `${JSON.stringify({ triage: true, budgetShare: 3 }, null, 2)}\n`);
+  });
+
+  it("refuses a value of the agent's env in clear, an unmetered agent without allowUnmetered, and the agent without longProof, and writes nothing", async () => {
+    const s = await server();
+    const before = inputs(s).length;
+    for (const [settings, message] of [
+      [{ ...around, externalAgent: { ...agent, env: { ANTHROPIC_API_KEY: "sk-written-in-clear" } } }, /externalAgent\.env\.ANTHROPIC_API_KEY: write it as \$\{env:NAME\}/],
+      [{ ...around, externalAgent: { ...agent, env: { "BAD NAME": "${env:X}" } } }, /is not a variable name/],
+      [{ ...around, externalAgent: { ...agent, transport: "acp" } }, /reports no cost Seshat can count on.*allowUnmetered: true/],
+      [{ externalAgent: agent }, /set longProof/],
+    ] as const) {
+      const r = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings });
+      assert.equal(r.status, 400, JSON.stringify(settings));
+      assert.match(r.json().error, message);
+    }
+    const ok = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings: { ...around, externalAgent: { ...agent, transport: "acp", allowUnmetered: true } } });
+    assert.equal(ok.status, 201, "allowed unmetered");
+    assert.equal(inputs(s).length - before, 2, "the statement and the settings of the one accepted request only");
   });
 });

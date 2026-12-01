@@ -327,7 +327,9 @@ of `line:M12` at the site `scheduler.external` (model `external/<agent>`, no tok
 bounds one hole. `harness solve --external-agent NAME [--external-agent-config FILE]` sets it; a resumed run does not hand holes over
 (the agent's settings, which may hold keys, are not journaled: `run.started` records the agent, the transport, the caps and the
 variables' names). The values of `env`, and every value the config file's `${env:NAME}` expanded to (`externalAgent.secrets`), are
-hidden in the agent's recorded output, reason and last message.
+hidden in the agent's recorded output, reason and last message. The key `externalAgent` of a settings file (`--settings FILE`, which the
+interface's settings panel writes, plan change EA6) is read the same way: its `${env:NAME}` are expanded when the file is read, and their
+values go to `externalAgent.secrets`.
 
 Not run against a real agent, Lean or model. `external-agent.test.ts` runs it with a fake agent script, the simulated Lean and the faux
 model: a hole of a redraft that ended too hard is handed over and its proof makes the same claim `computed` through the workbench; a
