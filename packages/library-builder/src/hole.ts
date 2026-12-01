@@ -198,7 +198,8 @@ export async function runHoleJob(o: HoleJobOptions): Promise<HoleJobResult> {
     known.set(HOLE_FILE, blobId(Buffer.from(o.file.text, "utf8")));
 
     // What the files say now: the gate's refusal, or the judge's answer on the proof (asked once per distinct proof).
-    const answers = new Map<string, HoleJudgement>();
+    // The judge's answer is kept as a promise: a check still running when the session ends (its time limit fell during a follow-up) is awaited, not asked again.
+    const answers = new Map<string, Promise<HoleJudgement>>();
     const inspect = async (): Promise<{ status: "accepted" | "refused"; reason: string; body?: string }> => {
       let changes: Change[];
       try {
@@ -208,11 +209,12 @@ export async function runHoleJob(o: HoleJobOptions): Promise<HoleJobResult> {
       }
       const gate = holeGate(o.file, changes);
       if (!gate.ok) return { status: "refused", reason: gate.reason };
-      let answer = answers.get(gate.body);
-      if (answer === undefined) {
-        answer = await o.judge(gate.body);
-        answers.set(gate.body, answer);
+      let asked = answers.get(gate.body);
+      if (asked === undefined) {
+        asked = o.judge(gate.body);
+        answers.set(gate.body, asked);
       }
+      const answer = await asked;
       return answer.accepted
         ? { status: "accepted", reason: "validate accepted the proof", body: gate.body }
         : { status: "refused", reason: answer.error ?? "validate refused the proof", body: gate.body };

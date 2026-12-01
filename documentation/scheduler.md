@@ -326,7 +326,8 @@ of `line:M12` at the site `scheduler.external` (model `external/<agent>`, no tok
 `allowUnmetered: true` at setup; its jobs are charged $0, marked `unmetered` and counted in the report. `timeoutSec` (default 900)
 bounds one hole. `harness solve --external-agent NAME [--external-agent-config FILE]` sets it; a resumed run does not hand holes over
 (the agent's settings, which may hold keys, are not journaled: `run.started` records the agent, the transport, the caps and the
-variables' names).
+variables' names). The values of `env`, and every value the config file's `${env:NAME}` expanded to (`externalAgent.secrets`), are
+hidden in the agent's recorded output, reason and last message.
 
 Not run against a real agent, Lean or model. `external-agent.test.ts` runs it with a fake agent script, the simulated Lean and the faux
 model: a hole of a redraft that ended too hard is handed over and its proof makes the same claim `computed` through the workbench; a

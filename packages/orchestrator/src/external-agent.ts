@@ -27,6 +27,11 @@ export interface ExternalAgentConfig extends AgentSettings {
   budgetUsd?: number;
   /** Lets an agent that reports no cost Seshat can read (`reportsCost`) run, unmetered. */
   allowUnmetered?: boolean;
+  /**
+   * The values the CLI expanded from `${env:NAME}` in the config file (a key in `command` or `acp`, say): hidden in what the job records, as the values of
+   * `env` are. Set by `--external-agent-config`, never journaled (`externalAgentRecord` leaves it out).
+   */
+  secrets?: readonly string[];
 }
 
 /** The site of the agent's charge in the journal's `model_call.finished` events. */

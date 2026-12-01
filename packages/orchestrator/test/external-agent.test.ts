@@ -199,6 +199,14 @@ describe("an external coding agent on a hole at the redraft's maximum depth (EA3
     assert.equal(externalSessions(two.events).length, 2);
   });
 
+  it("hides the values the config file expanded (externalAgent.secrets) in what it records, and journals none of them", { timeout: 60000 }, async () => {
+    const { events } = await hard([say("I cannot do this."), draftOf(SUB), say("I cannot do this either."), say("Nor this one.")], { externalAgent: agent("nothing", { secrets: ["close the bound"] }) });
+    const handed = externalSessions(events);
+    assert.equal(handed.length, 1);
+    assert.ok(!String(handed[0]?.argument).includes("close the bound"), "the argument does not hold it");
+    assert.ok(!JSON.stringify(events).includes("close the bound"), "no event holds the secret");
+  });
+
   it("refuses at setup an agent that reports no cost without allowUnmetered, and one without longProof", async () => {
     const { allowUnmetered: _drop, ...unmetered } = agent("prove");
     await assert.rejects(hard([], { externalAgent: unmetered }), /reports no cost Seshat can count on.*allowUnmetered: true/);

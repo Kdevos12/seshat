@@ -405,6 +405,8 @@ function externalAgentFlag(): ExternalAgentConfig | undefined {
     return undefined;
   }
   let settings: Record<string, unknown> = {};
+  // The values expanded from `${env:NAME}`: hidden in what the job records (`ExternalAgentConfig.secrets`).
+  const expanded: string[] = [];
   if (file !== undefined) {
     let raw: unknown;
     try {
@@ -414,12 +416,12 @@ function externalAgentFlag(): ExternalAgentConfig | undefined {
     }
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new UsageError(`--external-agent-config: ${file} must hold a JSON object`);
     try {
-      settings = expandEnv(raw) as Record<string, unknown>;
+      settings = expandEnv(raw, process.env, expanded) as Record<string, unknown>;
     } catch (error) {
       throw new UsageError(`--external-agent-config: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { ...settings, agent: values["external-agent"] } as ExternalAgentConfig;
+  return { ...settings, agent: values["external-agent"], ...(expanded.length > 0 ? { secrets: [...new Set(expanded)] } : {}) } as ExternalAgentConfig;
 }
 
 /** `--consult MODEL` with `--consult-calls` and `--consult-tokens` (plan change NL3): the setting, or undefined when the flag is absent. */

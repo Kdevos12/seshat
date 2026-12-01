@@ -492,7 +492,7 @@ export class ProblemLines {
       { journal: o.journal, ledger: this.p.ledger },
       (child) =>
         externalHoleSession(
-          { config, journal: o.journal, blobs: o.blobs, problemId: this.p.problemId, ledger: child.ledger, bench, actor, signal, log: (text) => o.log(`${this.p.problemId} [M12] ${text}`) },
+          { config, journal: o.journal, blobs: o.blobs, problemId: this.p.problemId, ledger: child.ledger, bench, actor, signal, log: (text) => o.log(`${this.p.problemId} [M12] ${text}`), ...(config.secrets !== undefined ? { secrets: config.secrets } : {}) },
           request,
           budget,
         ),

@@ -90,6 +90,19 @@ describe("the job hole of the coding-agent builder (EA3)", () => {
     }
   });
 
+  it("asks the judge once for a proof whose check was still running when the time limit came", { timeout: 30000 }, async () => {
+    const calls: string[] = [];
+    const slow = async (body: string): Promise<HoleJudgement> => {
+      calls.push(body);
+      await new Promise((r) => setTimeout(r, 1500));
+      return { accepted: false, error: "unknown identifier 'bad'" };
+    };
+    const result = await runHoleJob({ settings: settings("prove", { FAKE_PROOFS: "exact bad|exact hole_ok" }, true), file: FILE, name: "aux_hard", judge: slow, timeoutSec: 1 });
+    assert.deepEqual(calls, ["  exact bad"], "the check in flight is awaited, not asked again");
+    assert.equal(result.status, "refused");
+    assert.equal(result.rounds, 1);
+  });
+
   it("stops at rounds, and keeps the agent's last message when no proof came", { timeout: 30000 }, async () => {
     const j = judge();
     const result = await runHoleJob({ settings: settings("nothing", {}, true), file: FILE, name: "aux_hard", judge: j.judge, rounds: 2 });
@@ -126,6 +139,10 @@ describe("the job hole of the coding-agent builder (EA3)", () => {
     assert.match((holeGate(FILE, edit(proved.replace("> two commutes", "> three commutes"))) as { reason: string }).reason, /outside the proof/);
     assert.match((holeGate(FILE, edit(TEXT.replace("  sorry\n  -- HARNESS:PROOF:END", "  native_decide\n  -- HARNESS:PROOF:END"))) as { reason: string }).reason, /token screen refuses/);
     assert.match((holeGate(FILE, edit(TEXT)) as { reason: string }).reason, /token screen refuses the proof: proof: 'sorry' is not allowed/);
+    // The file replaced by a link, renamed, or joined by another file: refused whatever the bytes say.
+    assert.match((holeGate(FILE, [{ status: "T", path: HOLE_FILE }]) as { reason: string }).reason, /no longer a regular text file/);
+    assert.match((holeGate(FILE, [{ status: "D", path: HOLE_FILE }, { status: "A", path: "Other.lean", content: Buffer.from(proved) }]) as { reason: string }).reason, /files other than/);
+    assert.match((holeGate(FILE, [{ status: "A", path: "../escape.lean", content: Buffer.from("x") }, ...edit(proved)]) as { reason: string }).reason, /files other than/);
     assert.match((holeGate(FILE, edit(TEXT.replace("  sorry\n  -- HARNESS:PROOF:END", "  simp\n  -- HARNESS:PROOF:END\n  -- HARNESS:PROOF:END"))) as { reason: string }).reason, /marker/);
   });
 });
