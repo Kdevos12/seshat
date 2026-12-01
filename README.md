@@ -381,7 +381,7 @@ flowchart TB
   holes -->|"link lemma, hole proofs"| leancheck
   holes -->|"claims, edges, tasks"| journal
   holes -.->|"too hard at the<br/>redraft's maximum depth"| externalagent
-  externalagent -->|"the hole's proof only"| leancheck
+  externalagent -.->|"the hole's proof only,<br/>submitted through validate"| fast
   m12 -->|"lemmas proved,<br/>with their names"| provers
   journal -->|"spend since the<br/>last Lean progress"| ladder
   ladder -->|"ladder.escalated:<br/>starts the lines of the rung"| journal

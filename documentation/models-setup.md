@@ -110,6 +110,16 @@ of the provider chosen, so change it with `JEV_PROVIDER` (an OpenRouter key is r
 - **To see them.** The start log has a line `roles: ...` (`planner on provider/id, deeper on provider/stronger-id`), `harness solve` says them in its defaults line (`describeSet`), and `harness report` and `RESULT.md` have one line per role named: `Role hole: provider/id, 4 call(s), $0.0123` (the prover's are sessions).
 - **Not run.** Only the faux provider has answered a request under a role (`roles.test.ts`: the planner's call goes to the planner's model and is charged at its price, a setting the family ignores is not sent and is recorded, an unknown model fails at the start, the hole and prover roles, consult through the role, and no `roles`: unchanged; for `deeper`, a depth-1 redraft goes to `planner.deeper`'s model and is charged at its price, the redraft's holes go to `hole.deeper`'s, depth-0 calls keep the role's own, and with no `deeper` the requests are the same at every depth). Whether a real provider honours `top_p` through its adapter is untested.
 
+## A coding agent (optional)
+
+Besides the models it calls through their APIs, Seshat can hand work to an external coding agent (Claude Code, Codex, opencode
+and others, over their command line or the Agent Client Protocol): a Lean library to write between runs, or, during a run, a hole
+that line M12's sessions found too hard at the local redraft's maximum depth (`RunConfig.externalAgent`, `harness solve
+--external-agent NAME --external-agent-config FILE`). It is off by default. The agent has its own credentials, which the person
+names in its settings, never the harness's provider keys; its spend is counted only when it reports a cost, and an agent that
+reports none must be allowed explicitly. Its transports, jobs, settings, caps and what has not run are on
+[library-builder.md](library-builder.md#the-connector).
+
 ## The variables
 
 | Variable | For | Default |

@@ -1,4 +1,4 @@
-# The library builder
+# The library builder and the coding-agent connector
 
 ![Lean environments as data: the resolver, the lock and hash, the build; the LibraryBuilder behind its gate](images/lean-env.svg)
 
@@ -8,8 +8,65 @@ concept that neither Mathlib nor the harness library has, or a package has no ta
 can be asked to write the Lean for it. The agent is an external program, chosen in a config file. **Seshat decides whether
 what it wrote is kept, never the agent**, and what it wrote enters the environment only between runs and without any claim status.
 
+The same builder is **the connector to a coding agent** (plan change EA1 to EA6, Ruling 48): one `coding-agent` builder, two
+transports, and jobs that differ by what the agent is given and by the gate that judges what it left. Every job is off unless a
+person turns it on, and whatever an agent writes reaches a claim's status only through `validate` and the certifier
+([trust.md](trust.md)).
+
 Nothing here has run against a real Lean, a real coding agent or a real Lake ([Not run](#not-run)): the gate and the builder
 are tested with a fake agent script, a fake `lake` and a fake certifier.
+
+## The connector
+
+| Job | What the agent gets | Who judges | How to turn it on |
+|---|---|---|---|
+| `fill` | a clone of the environment's project and a spec: items to formalize under `lean/SeshatLib/<Domain>/`, with test lemmas | the gate ([The gate](#the-gate)), then the certifier; nothing gets a claim status | `harness library build SPEC.json` with `builder: "coding-agent"` in `config/library-builder.json` |
+| `port` | the same, for a package with no tag for the pinned toolchain, under `lean/ports/<Package>/` | the same gate, stricter on code that runs while Lean elaborates | the same command |
+| `hole` | one file: a lemma of a run that line M12's sessions could not prove, its proof `sorry` | the job's own gate, then `validate` on the claim's workbench ([The job hole](#the-job-hole)) | `RunConfig.externalAgent`: `harness solve --external-agent NAME --external-agent-config FILE`, or the key `externalAgent` of a settings file (`--settings FILE`) |
+| `compute` | (plan change EA4) | | **Not built.** There is no job `compute` and no `harness agent compute` command yet. |
+
+**Transports.** `transport: "cli"` (the default) runs the agent's non-interactive command with the prompt on standard input;
+`transport: "acp"` opens an Agent Client Protocol session ([Transports](#transports)). Both run behind the same `sandbox`
+command, with the same environment allowlist, time limit and gate.
+
+**The agent's settings**, the same for every job (`agent` in `config/library-builder.json`, the object itself under `externalAgent`):
+
+| Setting | What it is |
+|---|---|
+| `agent` | `claude-code`, `codex`, `opencode`, `agy`, `pi`, `gemini`, `hermes` or `goose` (with `--external-agent NAME`, the flag's NAME) |
+| `transport` | `cli` (default) or `acp` |
+| `command` | the agent's command instead of the default for its name and transport (an argv, or a string split on whitespace; placeholders `{model}`, `{budget_usd}`, `{budget_seconds}`) |
+| `model` | passed to the agent as `{model}`, exactly as written; never chosen by Seshat |
+| `env` | the variables the agent gets besides `PATH`, its own `HOME` and `TMPDIR`; write a key as `${env:NAME}` |
+| `sandbox` | the command put in front of the agent (`bwrap ...`); required unless `unsandboxed: true` |
+| `unsandboxed` | `true` runs the agent without a sandbox command, on the person's word |
+| `acp.mcpServers`, `acp.deny`, `acp.cancelGraceSec` | ACP only: the MCP servers of the session, the tool kinds refused (default `["fetch"]`), the seconds a cancelled turn is given (default 5) |
+
+**Caps.**
+
+| Cap | Job | Default | What it bounds |
+|---|---|---|---|
+| `budget.usd`, `budget.seconds` | `fill`, `port` | none | the dollars and seconds passed to the agent as `{budget_usd}` and `{budget_seconds}`; over ACP a reported cost at `budget.usd` cancels the turn |
+| `timeoutSec` | `fill`, `port` | 3600 | the agent's run, killed at it |
+| `build.timeoutSec` | `fill`, `port` | 3600 | the gate's build |
+| `maxHoles` | `hole` | 1 | holes handed over per problem |
+| `rounds` | `hole` | 2 | prompts of one ACP session (a refused proof sent back with Lean's first error); the CLI has one |
+| `timeoutSec` | `hole` | 900 | seconds for one hole, every round included |
+| `budgetUsd` | `hole` | absent: what is left of the problem's allowance | dollars per hole passed to the agent; a hole is handed over only if the problem's remaining allowance covers it |
+| `allowUnmetered` | `hole` | `false` | runs an agent that reports no cost (below) |
+| `repo`, `ref` | `hole` | absent: a directory with the hole's file alone | the Lake project the agent's clone is made from |
+
+**The unmetered rule.** Seshat counts an agent's spend only from a cost the agent reports: the last cumulative `usage_update`
+cost over ACP, and Claude Code's `total_cost_usd` on the CLI. `reportsCost` names the agents counted on to report one before they
+run: Claude Code's default CLI command only. Any other agent, transport or `command` is **unmetered**: for the job `hole` the
+run's setup refuses it unless `allowUnmetered: true`, and with it the agent's jobs are charged $0 and counted and reported as
+unmetered. An unmetered agent is bounded by its time limit alone. A library build has no ledger: it records the reported cost
+and charges it nowhere.
+
+**Keys.** A key is written `${env:NAME}`, never as its value: in `config/library-builder.json` and in the file of
+`--external-agent-config`. The variable is read when the command starts (a variable that is not set stops it), every value it
+expanded to is hidden in what is journaled, and `run.started` records the agent, the transport, the caps and the names of `env`'s
+variables only.
 
 ## The interface
 
@@ -304,6 +361,7 @@ Whole-domain libraries are out of budget; targeted fills and ports are not.
 
 ## Not done
 
+- The job `compute` (plan change EA4) is not built: no job, no command.
 - The trackers are not called from a run's hooks, and nothing turns a gap into a spec: a person writes the spec file.
 - Nothing calls the faithfulness review. A person reviews, through the root store; there is no `harness` command for it yet.
 - A `port` is certified theorem by theorem up to 100 theorems and refused above; a large package needs another gate (a sampled one, or Lean's own checker over the whole module).
