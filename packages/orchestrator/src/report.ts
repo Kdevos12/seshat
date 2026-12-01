@@ -891,7 +891,7 @@ export function renderRunReport(report: RunReport): string {
       : []),
     ...(report.externalAgent !== undefined
       ? [
-          `External coding agent: ${report.externalAgent.holes} hole(s) handed over, ${report.externalAgent.proved} proved through validate, ` +
+          `External coding agent: ${report.externalAgent.holes} hole(s) handed over, ${report.externalAgent.proved} accepted by validate (computed), ` +
             `${money(report.externalAgent.usd)} charged${report.externalAgent.unmetered > 0 ? `; ${report.externalAgent.unmetered} job(s) unmetered (the agent reported no cost)` : ""}.`,
         ]
       : []),
