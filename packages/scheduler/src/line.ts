@@ -89,6 +89,12 @@ export const M12_OPTIONS = {
    * each hole naming one carries in its header; with `freeze`, the problem's own draft's checked definitions are locked into the file. `RunConfig.longProof` sets it.
    */
   localDefs: false,
+  /**
+   * Computational certificates, kernel only (plan change VL9): the pre-flight's battery may close a hole with `decide +kernel`, and tries it first, alone, on a
+   * hole that is a chunk of a range (`∀ n : ℕ, a ≤ n → n < b → P n`), so that a chunk it closes never gets a session or a model call. `native_decide` stays
+   * refused. `RunConfig.longProof` and a person's Lean sketch (`--sketch FILE.lean`) set it.
+   */
+  kernelDecide: false,
   /** Frozen links (LP3, blueprints only): a hole that is proved, or an `aux_` lemma of the outer file that a check accepted, moves into a locked prefix of the problem's file, shown to the models by statement only. `RunConfig.longProof` sets it (its `freeze`, default true). */
   freeze: false,
   /** Seeds the scheduler's draws. Null: the run's seed. */
@@ -119,6 +125,7 @@ interface Settings {
   redraftDepth: number;
   suspectFirst: boolean;
   localDefs: boolean;
+  kernelDecide: boolean;
   seed: string | number | null;
 }
 
@@ -153,6 +160,7 @@ function settings(options: Readonly<JsonObject>): Settings {
     redraftDepth: num("redraftDepth", 0),
     suspectFirst: flag("suspectFirst"),
     localDefs: flag("localDefs"),
+    kernelDecide: flag("kernelDecide"),
     seed: typeof seed === "number" || typeof seed === "string" ? seed : null,
   };
 }
@@ -1137,6 +1145,12 @@ export function createM12Line(): Line {
     problem.log(`the Lean sketch of ${given.by}: ${describeBlueprint(record)}`);
     await registerAll(problem, work, s);
     ensureTasks(problem, s);
+    // Its holes' pre-flights at once, before the first outer session (no model call): a sketch the battery closes whole, such as chunks of a range that
+    // `decide +kernel` decides (VL9b), is proved without a paid session, and a hole it does not close keeps its task, as any hole's.
+    if (s.blueprints && record.healthy) {
+      await preflightReady(problem, work, s);
+      await propagate(problem, work);
+    }
   }
 
   /** The price, the value and the proof numbers behind a choice, and the choice. */
@@ -1224,7 +1238,7 @@ export function createM12Line(): Line {
     if (ran !== undefined) return ran.compileError !== undefined ? { ended: "failed", reason: `its statement does not compile: ${ran.compileError}` } : undefined;
     let found;
     try {
-      found = await problem.holePreflight({ claimId: info.claimId });
+      found = await problem.holePreflight({ claimId: info.claimId, ...(settings(problem.options).kernelDecide ? { kernelDecide: true } : {}) });
     } catch (error) {
       if (isInterrupted(error)) throw error;
       if (problem.signal.aborted) return { ended: "failed", reason: "the problem ended" };

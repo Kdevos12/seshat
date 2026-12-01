@@ -189,6 +189,20 @@ Before a hole's first paid session, once (an `m12_preflight` evidence node, so a
 3. `plausible` through Task 36's `plausibleTest` (recorded as a `hygiene` node of the claim). A counterexample is a `suspect_false` node (source `plausible`) and stops nothing;
 4. a short attempt of the battery on the hole's **negation** (no model call). A proof of the negation goes through `validate` with the negation flag; if it passes, the verdict is `statement_wrong` with a Lean-checked negation and the hole gets no session.
 
+**Computational certificates, kernel only (plan change VL9).** With M12's option `kernelDecide` (default false; `longProof` and a person's Lean sketch
+set it; the request's `HolePreflightRequest.kernelDecide`), the battery of step 2 also has `decide +kernel` (M10's tactic `decide_kernel`): the kernel reduces the `Decidable` instance, and no compiled
+code is trusted. A hole that is a **chunk of a range**, `∀ n : ℕ, a ≤ n → n < b → P n` with numeral bounds (`isRangeChunk` in `@seshat/induction`),
+gets `decide +kernel` first and alone, with the step's budget, before the other tactics. A chunk it closes goes through `validate` like any battery
+proof, is `computed` with the verdict `proved`, and never gets a session or a model call; a chunk it does not close goes on through the pre-flight
+and is an ordinary hole. A finite claim over a range is split into such chunks by `splitRange` (M16's module, `m16.ts`: `∀ n : ℕ, n < b → P n`,
+`∀ n : ℕ, a ≤ n → n < b → P n` or `∀ n < b, P n` into `k` chunk lemmas and the target proved from them by cases and `omega`), whose text is a
+person's Lean sketch ([human.md](human.md#a-persons-lean-sketch-plan-change-vl6)); line M16 does not call it by itself yet. `native_decide`,
+`decide +native`, `bv_decide` and `Lean.ofReduceBool` stay refused by the validator's screen ([validator.md](validator.md)), and a native proof never
+reaches `computed`. **Pending a real Lean:** that `decide +kernel` exists under that name on Lean 4.27.0, adds no axiom beyond the standard three
+(`validate` would refuse it if it did) and decides chunks of a useful size within the battery's time; until that check the tactic is offered only
+where `kernelDecide` or M10's `packages` asks for it. Tested with the simulated Lean (`sketch.test.ts`: ten chunks closed with no model call, a chunk
+it does not close left an ordinary hole, nothing tried with the option off).
+
 M11's small models are **not** asked: the line cannot reach M11's check through a service without a new dependency, and this is a marked extension point (`holePreflight` is where it would go). Not run against a real Lean: the
 tactics' behaviour on real holes.
 
@@ -433,6 +447,7 @@ setup; and with the setting present but nothing handed over the requests and the
 | `fromInformal` | false | the first blueprint is a `have` sketch drafted from the accepted informal proof and lifted by Lean (blueprints only; LP2, DP1; `longProof` sets it) |
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
 | `suspectFirst` | false | a hole with a `suspect_false` node is priced low to disprove, the ready holes' pre-flights run before the choice, and a suspect hole gets its local redraft before any further paid session (blueprints only; VL4; `longProof` sets it) |
+| `kernelDecide` | false | the pre-flight's battery may use `decide +kernel`, first and alone on a chunk of a range (VL9; `longProof` and a Lean sketch set it) |
 | `localDefs` | false | the draft (and a hole's redraft) may declare definitions in a DEFS region, screened before Lean; each hole naming one carries it; with `freeze` the draft's are locked once checked (`fromInformal` or `redraftDepth`; VL5a; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 

@@ -150,7 +150,10 @@ below). Refused anywhere in the regions:
   hide from the checks; a block comment that the text does not close;
 - ways to skip or weaken a proof: `sorry` and `admit` (unless the policy allows holes), `axiom`,
   `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `implemented_by`, `extern`,
-  `unsafe`, `debug`, `skipKernelTC`, and `partial` (a `partial def` becomes an opaque constant over an
+  `unsafe`, `debug`, `skipKernelTC`, the decision procedures whose proof trusts compiled code through
+  `Lean.ofReduceBool` (`bv_decide`, `bv_check`, and `native`, which is how `decide +native` and
+  `decide (config := { native := true })` spell `native_decide`; `decide +kernel` passes, since the kernel checks
+  it, plan change VL9), and `partial` (a `partial def` becomes an opaque constant over an
   `_unsafe_rec` that the certifier refuses; the first real runs paid for four such proofs before
   the certifier turned them down);
 - commands and attributes that run code or change the syntax: `#eval`, `#exit`, `#print`,

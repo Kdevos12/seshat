@@ -19,7 +19,8 @@ exactly here: the model could not build a finite witness in Lean, because of the
 They use `decide` and nothing else. They never use `bv_decide` or `native_decide`, which add an axiom outside the three
 the validator allows, and the validator refuses them. A test runs the repository's own text guard
 (`forbiddenTokensIn`) over the templates and the generated proofs. `decide +kernel`: whether it adds an axiom on
-Lean 4.27 is **to verify on a real Lean**, and nothing here uses it.
+Lean 4.27 is **to verify on a real Lean**, and nothing here uses it; the battery offers it only where it is asked for (plan change VL9,
+[classical.md](classical.md#the-tactics-and-what-the-host-has)).
 
 The files are modules `SeshatLib.Finite.Graph` and `SeshatLib.Finite.Witness` of the library tree (`lean/`); the lake project that
 builds `SeshatLib` ([lean-env.md](lean-env.md)) is not part of this task.

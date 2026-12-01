@@ -467,6 +467,11 @@ export interface HoleSessionResult {
 
 export interface HolePreflightRequest {
   claimId: string;
+  /**
+   * The battery may close the hole with `decide +kernel` (plan change VL9, M12's option `kernelDecide`): kernel reduction, no compiled code trusted. A hole that
+   * is a chunk of a range (`∀ n : ℕ, a ≤ n → n < b → P n`) tries it first. Absent: the battery as before.
+   */
+  kernelDecide?: boolean;
 }
 
 /**

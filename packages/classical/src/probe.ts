@@ -21,7 +21,8 @@ export interface HostProbe extends HostTactics {
 export async function probeHost(checker: LeanChecker, options: { header?: string; known?: readonly string[]; signal?: AbortSignal; timeoutSec?: number } = {}): Promise<HostProbe> {
   const have = new Set<string>(options.known ?? []);
   const missing: string[] = [];
-  const asked = TACTICS.filter((t) => t.needs !== undefined && !have.has(t.needs));
+  // A tactic that is offered only when asked for (`TacticSpec.probe`) is not probed.
+  const asked = TACTICS.filter((t) => t.needs !== undefined && t.probe !== false && !have.has(t.needs));
   const results = await checker.check(
     asked.map((t) => ({ id: `m10-probe:${t.name}`, code: probeSnippet(options.header ?? "import Mathlib", t.script) })),
     { timeoutSec: options.timeoutSec ?? 60, ...(options.signal !== undefined ? { signal: options.signal } : {}) },

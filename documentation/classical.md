@@ -44,7 +44,7 @@ decision procedures first, then the search tactics.
 | `finite` | a variable of `Fin n` (n ≤ 64) or `Bool` | `decide`, `simp`, `omega` |
 | `polynomial_identity` | an equation over a commutative ring, nonlinear | `ring`, `grind`, `norm_num` |
 | `nonlinear_arith` | an order over a ring, nonlinear | `nlinarith`, `positivity`, `linarith` |
-| `bitvector` | reserved for `BitVec` goals | `bv_decide`, `omega` |
+| `bitvector` | reserved for `BitVec` goals | `omega` (`bv_decide`, still named in the router's list, is no battery tactic: VL9) |
 | `propositional` | `Prop`/`Bool` variables and connectives | `simp`, `aesop`, `grind` |
 | `first_order` | uninterpreted functions, operations on an abstract type | `aesop`, `grind`, `hammer`, `canonical` |
 | `general` | anything else, including what the reader cannot read | `simp`, `aesop`, `grind`, `exact?`, `hammer` |
@@ -95,8 +95,12 @@ counted (23 on the set), since a tag costs one tool try at most.
 ## The tactics, and what the host has
 
 `TACTICS` (`tactics.ts`): `decide`, `omega`, `norm_num`, `simp`, `ring`, `linarith`, `positivity`,
-`nlinarith`, `aesop`, `grind`, `exact?`, and the ones that need something of the host: `bv_decide`,
-`polyrith`, `canonical` and LeanHammer's `hammer`. A try is the file `example <statement> := by
+`nlinarith`, `aesop`, `grind`, `exact?`, and the ones that need something of the host: `decide_kernel`,
+`polyrith`, `canonical` and LeanHammer's `hammer`. `decide_kernel` is `decide +kernel` (plan change VL9): it is never probed and is offered
+only where it is asked for (`packages` names `decide_kernel`, or M12's `kernelDecide` in the hole pre-flight,
+[scheduler.md](scheduler.md#pre-flight-plan-change-ca11)), since whether it exists under that name on Lean 4.27.0 and adds no axiom is still to
+check on a real Lean. `bv_decide` left the battery: its proofs rest on `Lean.ofReduceBool`, which `validate` and the certifier refuse, and the
+validator's screen now refuses it by name; `packages` still accepts the word, so an older host profile loads. A try is the file `example <statement> := by
 <tactic>` after the claim's header, checked by `lean.check` as the battery's actor (`line:M10`), so
 each try is a tool run in the journal. A tactic that prints `Try this: ...` (`exact?`, `hammer`,
 `polyrith`) is submitted as that suggestion, since a search tactic is not what a proof file should

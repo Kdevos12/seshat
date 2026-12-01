@@ -4,6 +4,9 @@ import { seeded } from "@seshat/core";
 import type { Line, ProblemContext, SessionContext, TaskInfo, ValidateRequest, ValidateResult } from "@seshat/lines";
 import {
   admitCounterexample,
+  isRangeChunk,
+  rangeOf,
+  splitRange,
   buildPrompt,
   cegisCounter,
   createM16,
@@ -587,5 +590,37 @@ describe("local search between model rounds (plan change CX5)", () => {
     const none = makeLocalPhase({ ...sage, scoreSage: "1", neighborhood: "bits" }, { method: "anneal", steps: 5, neighbors: 2, plateauSteps: 2, temperature: 0, tabuTenure: 0, ms: 2000 }, {}, 1, { record: (r) => records.push(r) });
     assert.equal(await none(best, undefined, 1), undefined);
     assert.match(JSON.stringify(records[1]), /JavaScript scoring program/);
+  });
+});
+
+describe("a finite claim over a range, split into chunks (plan change VL9b)", () => {
+  it("reads the three forms of a range claim, and nothing else", () => {
+    assert.deepEqual(rangeOf(": ∀ n : ℕ, n < 1000 → n * n % 7 ≠ 3"), { variable: "n", lo: 0n, hi: 1000n, body: "n * n % 7 ≠ 3", lower: false });
+    assert.deepEqual(rangeOf(":\n  ∀ (k : Nat), 10 ≤ k → k < 20 → P k → Q k"), { variable: "k", lo: 10n, hi: 20n, body: "P k → Q k", lower: true });
+    assert.deepEqual(rangeOf(": ∀ m < 100000000000000, m ^ 2 ≠ 2"), { variable: "m", lo: 0n, hi: 100000000000000n, body: "m ^ 2 ≠ 2", lower: false });
+    for (const not of ["(n : ℕ) : n < 10 → n ≠ 11", ": ∀ n : ℤ, n < 10 → n ≠ 11", ": ∀ n : ℕ, n < b → n ≠ 11", ": ∀ n : ℕ, 5 ≤ n → n < 5 → False", ": ∀ n : ℕ, n ≤ 10 → n ≠ 11"]) {
+      assert.equal(rangeOf(not), undefined, not);
+    }
+    assert.equal(isRangeChunk(": ∀ n : ℕ, 100 ≤ n → n < 200 → n * n % 7 ≠ 3"), true);
+    assert.equal(isRangeChunk(": ∀ n : ℕ, n < 200 → n * n % 7 ≠ 3"), false, "a chunk states its lower bound");
+  });
+
+  it("writes a Lean sketch of chunk lemmas left to sorry and the target proved from them, the chunks as equal as the range allows", () => {
+    const split = splitRange(": ∀ n : ℕ, n < 1000 → n * n % 7 ≠ 3", 10, "squares_mod_7");
+    assert.ok(!("problem" in split));
+    assert.deepEqual(split.names, Array.from({ length: 10 }, (_, k) => `aux_chunk_${k + 1}`));
+    assert.match(split.text, /^lemma aux_chunk_1 : ∀ n : ℕ, 0 ≤ n → n < 100 → n \* n % 7 ≠ 3 := by\n {2}sorry\n/);
+    assert.match(split.text, /lemma aux_chunk_10 : ∀ n : ℕ, 900 ≤ n → n < 1000 → n \* n % 7 ≠ 3 := by\n {2}sorry/);
+    assert.match(split.text, /theorem squares_mod_7 : ∀ n : ℕ, n < 1000 → n \* n % 7 ≠ 3 := by\n {2}intro n chunk_hi\n {2}by_cases chunk_1 : n < 100\n {2}· exact aux_chunk_1 n \(by omega\) chunk_1\n/);
+    assert.match(split.text, / {2}exact aux_chunk_10 n \(by omega\) \(by omega\)\n$/);
+    assert.equal((split.text.match(/sorry/g) ?? []).length, 10, "the chunks are the only holes");
+    const uneven = splitRange(": ∀ k : ℕ, 3 ≤ k → k < 10 → k ≠ 11", 3);
+    assert.ok(!("problem" in uneven));
+    assert.deepEqual([...uneven.text.matchAll(/lemma aux_chunk_\d+ : ∀ k : ℕ, (\d+) ≤ k → k < (\d+) → k ≠ 11 := by/g)].map((m) => [m[1], m[2]]), [["3", "6"], ["6", "9"], ["9", "10"]]);
+    assert.match(uneven.text, /intro k chunk_lo chunk_hi/);
+    const more = splitRange(": ∀ n : ℕ, n < 3 → n ≠ 7", 10);
+    assert.deepEqual("names" in more ? more.names : more, ["aux_chunk_1", "aux_chunk_2", "aux_chunk_3"], "never more chunks than numbers");
+    assert.match(JSON.stringify(splitRange("(n : ℕ) : n = n", 4)), /not a claim over a range/);
+    assert.match(JSON.stringify(splitRange(": ∀ n : ℕ, n < 3 → n ≠ 7", 0)), /positive integer/);
   });
 });

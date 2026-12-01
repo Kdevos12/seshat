@@ -473,11 +473,12 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
     ...(o.offpeak !== undefined ? { offpeak: o.offpeak } : {}),
     base: { ...o.base, ...(tools.length > 0 ? { tools } : {}), ...(optionalTools.length > 0 ? { optionalTools } : {}), ...(autoTool !== undefined ? { autoTool } : {}), ...(intake !== undefined ? { intake } : {}), ...(o.private === true ? { private: true } : {}) },
   });
-  // A Lean sketch is read by line M12 as a blueprint: the line and its option are added to whatever the set and the person chose.
+  // A Lean sketch is read by line M12 as a blueprint: the line and its option are added to whatever the set and the person chose, and its holes' pre-flight
+  // may use `decide +kernel` (VL9) unless the person's settings say otherwise.
   const runConfig: RunConfig = o.leanSketch === undefined ? config : {
     ...config,
     lines: [...new Set([...(config.lines ?? []), "M12"])],
-    lineOptions: { ...config.lineOptions, M12: { ...config.lineOptions?.M12, blueprints: true } },
+    lineOptions: { ...config.lineOptions, M12: { kernelDecide: true, ...config.lineOptions?.M12, blueprints: true } },
   };
   const result = await runBench({
     config: runConfig,

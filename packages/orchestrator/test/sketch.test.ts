@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BlobStore, type HarnessEvent, readEvents } from "@seshat/core";
+import { BlobStore, extractSubmission, type HarnessEvent, readEvents } from "@seshat/core";
+import { splitRange } from "@seshat/induction";
 import { MAX_SKETCH_CHARS, screenSketch } from "@seshat/memory";
 import { createM12Line, HUMAN_SKETCH_ATTEMPT, LEAN_SKETCH_KIND, type LeanSketchRecord, MAX_LEAN_SKETCH_CHARS, plannerPrompt, SKETCH_KIND, type SketchRecord } from "@seshat/scheduler";
 import { RunSetupError, solve, SolveInputError, type SolveOptions } from "../src/index.ts";
@@ -10,7 +11,7 @@ import { isLeanSketchPath, readLeanSketchFile, readSketchFile, sketchBriefing } 
 import { BP_AUX, BP_PROOF, blueprintAnswer } from "./blueprint-helpers.ts";
 import { m12Answer } from "./m12-helpers.ts";
 import { certifier, sessionPromptOf } from "./resume-helpers.ts";
-import { certifyingRegistry, check, DemoLean, demoRun, fauxModels, ofType, say, tempDir } from "./m0-helpers.ts";
+import { certifyingRegistry, check, DemoLean, demoRun, fauxModels, ofType, proofOf, say, tempDir } from "./m0-helpers.ts";
 
 const SKETCH = "Induct on n. The base case is rfl; in the step use Nat.add_succ and the hypothesis.\n\nThe cases n = 0 and n = 1 are worth checking first.";
 const sketchNodes = (events: readonly HarnessEvent[]) => ofType(events, "node.recorded").filter((e) => e.data.kind === "hint" && (e.data.data as { sketch?: unknown }).sketch === true);
@@ -270,5 +271,71 @@ describe("a person's Lean sketch (plan change VL6)", () => {
     assert.throws(() => readLeanSketchFile(join(dir, "empty.lean")), (e: unknown) => e instanceof RunSetupError && /empty/.test(e.message));
     writeFileSync(join(dir, "long.lean"), "x".repeat(MAX_LEAN_SKETCH_CHARS + 1));
     assert.throws(() => readLeanSketchFile(join(dir, "long.lean")), (e: unknown) => e instanceof RunSetupError && /the limit for a Lean sketch is 200000/.test(e.message));
+  });
+});
+
+describe("chunks of a range closed by decide +kernel (plan change VL9b)", () => {
+  const STATEMENT = ": ∀ n : ℕ, n < 1000 → n * n % 7 ≠ 3";
+  const failing = (text: string) => ({ messages: [{ severity: "error" as const, pos: { line: 1, column: 0 }, text }] });
+  /**
+   * The simulated Lean of the chunks: `decide +kernel` decides every chunk but the one from 500 (`bad`), and nothing else the battery tries closes one; a file of
+   * the chunks with their `sorry` checks with them open; the link lemma holds; `trivial_proof` proves the target.
+   */
+  const chunkAnswer = (bad: string | undefined) => (code: string) => {
+    if (code.includes("decide +kernel")) return bad !== undefined && code.includes(bad) ? failing("maximum recursion depth has been reached") : {};
+    const proof = proofOf(code);
+    if (proof === undefined) return /:= by\n {2}sorry\n?$/.test(code.trimEnd() + "\n") || code.includes(":= by\n  sorry") ? {} : failing("the tactic failed");
+    if (proof.includes("h_aux_1") || proof.includes("trivial_proof")) return {};
+    if (extractSubmission(code).aux.includes("sorry")) return { axioms: ["propext", "sorryAx"], sorries: [{ pos: { line: 1, column: 2 }, goal: "⊢ a chunk" }] };
+    return failing("unsolved goals");
+  };
+
+  async function chunkRun(bad: string | undefined, responses: ReturnType<typeof check>[], m12: Record<string, number | boolean> = {}) {
+    const split = splitRange(STATEMENT, 10, "squares_mod_7");
+    assert.ok(!("problem" in split));
+    const { models, faux, name } = fauxModels();
+    faux.setResponses(responses as never[]);
+    const c = certifier();
+    const lean = new DemoLean(chunkAnswer(bad));
+    const run = await solve({
+      statement: STATEMENT.replace(/^: /, ""), mode: "lean", dir: join(tempDir("vl9-"), "run"), models, model: name, maxUsd: 2, user: "ada", leanSketch: split.text,
+      base: { lineOptions: { M12: { maxInnerTasks: 16, ...m12 } } },
+      registry: certifyingRegistry(c.certifier)(lean), certifier: c.certifier, checker: lean, confirm: async () => true,
+    });
+    return { run, faux, lean, events: readEvents(join(run.dir, "journal.jsonl")) };
+  }
+
+  it("closes a range of 10 chunks with no model call: the battery's decide +kernel proves each in the pre-flight, and no hole session starts", { timeout: 60000 }, async () => {
+    const { run, events } = await chunkRun(undefined, []);
+    assert.equal(run.config?.lineOptions?.M12?.kernelDecide, true, "a Lean sketch asks for decide +kernel");
+    assert.equal(ofType(events, "model_call.finished").length, 0, "no model call");
+    const preflights = ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_preflight").map((e) => e.data.data as { proved: boolean; notes: string[] });
+    assert.equal(preflights.length, 10);
+    assert.ok(preflights.every((p) => p.proved && p.notes.includes("the battery proved the chunk with decide +kernel")));
+    assert.equal(ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_session").length, 0, "no hole session");
+    assert.equal(run.result?.problems[0]?.outcome, "proved");
+  });
+
+  it("is not tried when M12's kernelDecide is off: the pre-flight's battery is what it was", { timeout: 60000 }, async () => {
+    const { lean, events } = await chunkRun(undefined, [], { kernelDecide: false });
+    assert.ok(lean.calls.every((call) => !call.code.includes("decide +kernel")), "decide +kernel never reaches Lean");
+    const preflights = ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_preflight").map((e) => e.data.data as { proved: boolean });
+    assert.ok(preflights.length > 0 && preflights.every((p) => !p.proved));
+  });
+
+  it("leaves a chunk the battery does not close as an ordinary hole, with its task", { timeout: 60000 }, async () => {
+    const { events } = await chunkRun("500 ≤ n", [check("exact trivial_proof")]);
+    const sketch = ofType(events, "node.updated").find((e) => (e.data.patch as { registered?: boolean; holes?: string[] }).holes?.length === 10);
+    const holes = (sketch?.data.patch as { holes: string[] }).holes;
+    const preflights = new Map(ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_preflight").map((e) => [e.data.claimId, e.data.data as { proved: boolean; notes: string[] }]));
+    const bad = holes[5] as string;
+    assert.equal(preflights.get(bad)?.proved, false);
+    assert.ok(preflights.get(bad)?.notes.includes("decide +kernel did not close the chunk"));
+    assert.equal(holes.filter((id) => preflights.get(id)?.proved === true).length, 9);
+    const statusOf = (id: string) => ofType(events, "claim.status_changed").filter((e) => e.data.claimId === id).at(-1)?.data.to ?? "open";
+    assert.equal(statusOf(bad), "open", "only Lean changes it, through validate");
+    assert.ok(ofType(events, "task.created").some((e) => e.data.claimId === bad), "it keeps its task, as any hole");
+    // The chunk is a hole like any other: its task waits for the scheduler, and a session on it is paid work, as for any hole.
+    assert.equal(ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_session" && e.data.claimId !== bad).length, 0, "no session on a chunk the battery closed");
   });
 });

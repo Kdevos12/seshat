@@ -400,6 +400,17 @@ verdict) or `failed` (a search that threw, or a claim with no specification). An
 finished search read from its `search_result` node). The briefing reads those nodes, so a resumed process has it too. Sage scoring
 ran against a stand-in only.
 
+### Splitting a range into chunks (plan change VL9b)
+
+`m16.ts` also holds the split of a finite claim over a range: `rangeOf` reads `∀ n : ℕ, n < b → P n`, `∀ n : ℕ, a ≤ n → n < b → P n` or
+`∀ n < b, P n` with numeral bounds (as `bigint`, so a range up to 10^14 and beyond is read exactly); `splitRange(statement, k, name)` writes a
+person's Lean sketch of `k` chunk lemmas `aux_chunk_j : ∀ n : ℕ, a ≤ n → n < b → P n` left to `sorry`, as equal as the range allows and never
+more than its numbers, and the target `name` proved from them by `by_cases` on the bounds and `omega`; `isRangeChunk` says whether a statement is
+such a chunk. The text goes to `harness solve --sketch FILE.lean` ([human.md](human.md#a-persons-lean-sketch-plan-change-vl6)), and M12's
+pre-flight tries `decide +kernel` first on each chunk ([scheduler.md](scheduler.md#pre-flight-plan-change-ca11)). Nothing is checked here: Lean
+checks the sketch, its link lemma and each chunk in the run. The line does not yet split a claim by itself during a search. Tested as text
+(`m16.test.ts`) and through a simulated run (`sketch.test.ts`); the generated Lean has not been elaborated by a real Lean.
+
 ## Graph search beyond the lists
 
 Plan change CA20 (Task 41), for line M11's option `graphs` ([models.md](models.md#statements-about-graphs)); `graphSearch` in

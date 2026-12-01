@@ -31,7 +31,7 @@ export const M10_DEFAULTS = {
   order: "thompson",
   /** The hammer's premise cutoffs (plan change PC6 item 2), comma separated; empty: only the plain hammer. */
   hammerCutoffs: "16,64,256",
-  /** Optional tactics the host profile promises (`hammer`, `canonical`, `polyrith`, `bv_decide`), comma separated; they are not probed. */
+  /** Optional tactics the host profile promises (`hammer`, `canonical`, `polyrith`, `decide_kernel`), comma separated; they are not probed. */
   packages: "",
   /** Ask the host's Lean which optional tactics it has. */
   probe: true,
@@ -91,7 +91,8 @@ export interface M10Options {
   orderer: "posterior" | "decide";
 }
 
-const PACKAGES = ["hammer", "canonical", "polyrith", "bv_decide"];
+// `bv_decide` stays accepted so that a host profile that names it still loads: the battery has no tactic that needs it since the validator refuses it (VL9).
+const PACKAGES = ["hammer", "canonical", "polyrith", "decide_kernel", "bv_decide"];
 
 /** The line's options as the run gave them, checked: a hook that reads a bad value fails with the name of the option. */
 export function readOptions(raw: Readonly<JsonObject>): M10Options {
