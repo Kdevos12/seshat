@@ -359,7 +359,7 @@ resources it takes, and what it offers and refuses.
 
 ## `compute.python`
 
-Python 3.14 on Pyodide, with numpy, scipy, sympy, networkx, mpmath, python-sat, highspy, clarabel and
+Python 3.14 on Pyodide, with numpy, scipy, sympy, networkx, mpmath, python-sat, highspy and
 gmpy2 (plan change CX3): Python code in, the `repr` of its last line's value and what it printed out,
 the same shape as `compute.sage`. It is stateful, one interpreter per scope in a Node process of its
 own started with `--permission`, an empty environment, no JavaScript module and no network, and

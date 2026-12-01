@@ -144,7 +144,7 @@ function seal(): void {
  * The interrupt buffer Pyodide reads while Python runs: every second at most, it checks that the process's parent is
  * still the one that started it, and ends the process when it is not, so that a harness that died leaves no
  * interpreter busy in a Python loop (an idle one ends when its standard input closes). A loop inside a compiled
- * library (numpy, clarabel) reads no buffer until it returns.
+ * library (numpy, scipy) reads no buffer until it returns.
  */
 function orphanWatch(parent: number, exit: (code: number) => void): { 0: number } {
   let checked = Date.now();

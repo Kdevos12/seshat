@@ -88,7 +88,7 @@ class FakeCompute implements ComputeTool {
   }
 }
 
-/** The SDP answer of a fake clarabel: each block's Gram matrix is the sum of `v vᵀ` over the squares given for it, with a little noise. */
+/** The answer of a fake numeric search (`SOS_PY`): each block's Gram matrix is the sum of `v vᵀ` over the squares given for it, with a little noise. */
 function gramAnswer(data: Record<string, unknown>, squares: ReadonlyArray<ReadonlyArray<Record<string, number>>>): string {
   const bases = data.bases as number[][][];
   const x: number[] = [];
@@ -239,7 +239,7 @@ describe("(c) sums of squares", () => {
       "nlinarith [sq_nonneg (a - b)]",
       "have hsos : (0 : ℝ) ≤ (1 : ℝ) * (a - b) ^ 2 := mul_nonneg (by norm_num) (sq_nonneg (a - b))\nlinear_combination hsos",
     ]);
-    assert.ok(compute.calls[0]?.code.includes("clarabel"));
+    assert.ok(compute.calls[0]?.code.includes("import numpy as np") && !compute.calls[0].code.includes("clarabel"));
   });
 
   it("uses the hypotheses 0 ≤ g as Putinar multipliers", async () => {
@@ -274,14 +274,23 @@ describe("(c) sums of squares", () => {
     assert.equal(indefinite.candidates.length, 0);
     assert.match(indefinite.note ?? "", /no rounding/);
   });
+  it("makes no candidate of an answer a little off for a goal that is false by a little", async () => {
+    // a² + b² - 2ab - 1/1000 is negative at a = b = 0. The answer is (a - b)²'s Gram matrix, 10⁻³ from the one the linear
+    // constraints force: the exact projection puts the constant's entry at -1/1000, and the LDLᵀ refuses it at every rounding.
+    const compute = new FakeCompute((_, data) => gramAnswer(data, [[{ "1,0": 1, "0,1": -1 }]]));
+    const out = await sosCandidates(goalOf("(a b : ℝ) : 2 * a * b + 1 / 1000 ≤ a ^ 2 + b ^ 2"), compute, call);
+    assert.equal(compute.calls.length, 1);
+    assert.equal(out.candidates.length, 0);
+    assert.match(out.note ?? "", /no rounding/);
+  });
 });
 
 describe("(c) on Sage alone", () => {
-  it("is skipped with a note, and no program is sent: clarabel is Python's", async () => {
+  it("is skipped with a note, and no program is sent: its numpy is Python's", async () => {
     const sage = new FakeCompute(() => "{}", "compute.sage");
     const out = await sosCandidates(goalOf("(a b : ℝ) : 2 * a * b ≤ a ^ 2 + b ^ 2"), sage, call);
     assert.equal(out.candidates.length, 0);
-    assert.equal(out.note, "skipped: needs compute.python (clarabel); the host's compute tool here is compute.sage");
+    assert.equal(out.note, "skipped: needs compute.python (numpy); the host's compute tool here is compute.sage");
     assert.equal(sage.calls.length, 0);
     // A goal outside (c)'s fragment still says so first.
     assert.match((await sosCandidates(goalOf("(x : ℤ) : 0 ≤ x ^ 2"), sage, call)).note ?? "", /outside the fragment/);
@@ -476,7 +485,7 @@ describe("the host's compute tool for the stage", () => {
     assert.ok(codes[1]?.startsWith("cx_data = ") && codes[1].endsWith(POLYRITH_SAGE));
     // (c)'s program is Python's alone: on Sage it is not sent, and the stage says why.
     const sos = await sosCandidates(goalOf("(a b : ℝ) : 2 * a * b ≤ a ^ 2 + b ^ 2"), tool, call);
-    assert.match(sos.note ?? "", /^skipped: needs compute.python \(clarabel\); the host's compute tool here is compute.sage$/u);
+    assert.match(sos.note ?? "", /^skipped: needs compute.python \(numpy\); the host's compute tool here is compute.sage$/u);
     assert.equal(calls.length, 3);
   });
 
@@ -506,7 +515,7 @@ describe("the host's compute tool for the stage", () => {
     assert.deepEqual(calls, []);
   });
 
-  it("is one order with the run's: Sage first, and the tools with clarabel first for the stage", () => {
+  it("is one order with the run's: Sage first, and the tools with numpy first for the stage", () => {
     assert.deepEqual(COMPUTE_TOOLS, ["compute.sage", "compute.python"]);
     assert.deepEqual(computeOrder(), ["compute.sage", "compute.python"]);
     assert.deepEqual(computeOrder(CERTIFICATE_NEEDS), ["compute.python", "compute.sage"]);
@@ -550,6 +559,48 @@ describe("the stage's Python programs", () => {
       const cof = got.cofactors.map((c) => poly1(c));
       assert.ok(cof[0]?.mul(poly1(integral.gens[0])).add((cof[1] as Poly).mul(poly1(integral.gens[1]))).equals(poly1(integral.target)));
       assert.equal(cof.every((c) => c.integral()), integers, `integral ${flag}`);
+    }
+  });
+});
+
+/** CPython's numpy, where the machine has it: a stand-in for Pyodide's, not a run of it. */
+const numpy = python3 && spawnSync("python3", ["-I", "-c", "import numpy"], { encoding: "utf8", env: {} }).status === 0;
+
+describe("(c)'s program on numpy", () => {
+  /** A compute tool that runs the program with the machine's python3. */
+  const local: ComputeTool = {
+    capability: "compute.python",
+    async run(code) {
+      const run = spawnSync("python3", ["-I", "-"], { input: codeFor(code, "compute.python"), encoding: "utf8", env: {} });
+      assert.equal(run.status, 0, run.stderr);
+      return { stdout: run.stdout };
+    },
+  };
+  // 5 s a goal is a call of 4 s, of which the search takes 3.2 s at most; the planted goals need far less here.
+  const within = (ms = 5_000) => ({ deadline: Date.now() + ms });
+
+  it("finds the planted sums of squares, plain and with multipliers, and the exact check accepts them", { skip: numpy ? false : "no numpy on this host" }, async () => {
+    for (const statement of [
+      "(a b : ℝ) : 2 * a * b ≤ a ^ 2 + b ^ 2",
+      "(a b : ℝ) (ha : 0 ≤ a) (hb : 0 ≤ b) : a ^ 2 * b + a * b ^ 2 ≤ a ^ 3 + b ^ 3",
+      "(x y : ℝ) : 2 * x ^ 2 * y ≤ x ^ 4 + y ^ 2 + 1",
+      "(a b c : ℝ) : a * b + b * c + c * a ≤ a ^ 2 + b ^ 2 + c ^ 2",
+      "(x : ℝ) : 4 * x ^ 3 ≤ x ^ 4 + 6 * x ^ 2 + 1",
+    ]) {
+      const out = await sosCandidates(goalOf(statement), local, within());
+      assert.equal(out.candidates.length, 2, `${statement}: ${out.note ?? ""}`);
+    }
+  });
+
+  it("gives no candidate where there is no sum of squares", { skip: numpy ? false : "no numpy on this host" }, async () => {
+    for (const statement of [
+      "(a b : ℝ) : 3 * a * b ≤ a ^ 2 + b ^ 2",
+      "(a b : ℝ) : 2 * a * b + 1 / 1000 ≤ a ^ 2 + b ^ 2",
+      // Motzkin's polynomial is nonnegative but no sum of squares.
+      "(x y : ℝ) : 3 * x ^ 2 * y ^ 2 ≤ x ^ 4 * y ^ 2 + x ^ 2 * y ^ 4 + 1",
+    ]) {
+      const out = await sosCandidates(goalOf(statement), local, within(2_500));
+      assert.equal(out.candidates.length, 0, statement);
     }
   });
 });
@@ -650,7 +701,7 @@ describe("the stage's time", () => {
     return { tool, calls };
   };
 
-  it("takes (c)'s time again before its Putinar program, and gives clarabel 0.8 of each call", async () => {
+  it("takes (c)'s time again before its Putinar program, and gives the numeric search 0.8 of each call", async () => {
     const { tool, calls } = slowTool(() => 1100);
     await sosCandidates(goalOf("(x : ℝ) (h : 0 ≤ x) : 0 ≤ x ^ 2 + 1"), tool, { deadline: Date.now() + 3500 });
     assert.deepEqual(calls.map((c) => c.timeoutSec), [3, 2], "the second call gets what the first left");

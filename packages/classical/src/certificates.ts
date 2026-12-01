@@ -41,7 +41,7 @@ export const MAX_RESIDUE_CASES = 4096;
 export const CERTIFICATE_TRY_SEC = 30;
 /** Seconds one compute call may take, the interpreter's start included. */
 export const COMPUTE_CALL_SEC = 30;
-/** The part of a call's time clarabel may take (its `time_limit`): it then returns a status instead of being stopped with its interpreter. */
+/** The part of a call's time (c)'s numeric search may take (its `timeLimit`): it then returns its best point instead of being stopped with its interpreter. */
 export const SDP_TIME_SHARE = 0.8;
 
 /** When a generator's compute calls must end, and the signal that cuts them short. */
@@ -55,12 +55,12 @@ export interface ComputeBudget {
 const callSeconds = (deadline: number): number => Math.min(COMPUTE_CALL_SEC, Math.floor((deadline - Date.now()) / 1000));
 
 /**
- * What the stage needs of the host's compute tool (`registryCompute`'s `needs`): (c) needs clarabel, which only
- * `compute.python`'s package set has, so it is tried first, and Sage when it cannot be reached. (b) runs on either, with a
+ * What the stage needs of the host's compute tool (`registryCompute`'s `needs`): (c) needs numpy, which only
+ * `compute.python` lets a program import (Sage refuses every `import`), so it is tried first, and Sage when it cannot be reached. (b) runs on either, with a
  * program of each: sympy on Python, Sage's own polynomial rings on Sage, which refuses every `import`. (c) has a Python
  * program only, so on Sage alone it is skipped with a note, and no call is made.
  */
-export const CERTIFICATE_NEEDS: readonly ComputeNeed[] = ["clarabel"];
+export const CERTIFICATE_NEEDS: readonly ComputeNeed[] = ["numpy"];
 
 // --- The goal as polynomials --------------------------------------------------------------------
 
@@ -769,55 +769,116 @@ function sosProgram(f: Poly, blocks: Array<Omit<Block, "offset">>): SosProgram |
   return { blocks: placed, rows: rows.map((r) => [...r].filter(([, v]) => !isZero(v))), rhs, nx: k };
 }
 
-/** (c)'s program: clarabel maximizes `t` with every Gram matrix `⪰ t·I`, `t ≤ 1`, under the linear constraints. One JSON line. */
-export const SOS_PY = String.raw`import json, math
+/**
+ * (c)'s program, numpy alone (`eigh`, `lstsq`): alternating projections between the affine set of Gram matrices that match the
+ * polynomial's coefficients and the matrices `⪰ δ·I`, after a facial reduction that takes out of a basis each monomial whose
+ * diagonal entry a constraint forces to 0. Each margin `δ` reached is doubled, up to the size of the coefficients, so that the
+ * point kept lies inside the cone and rounding leaves it positive semidefinite; one not reached in 300 steps is divided by 8,
+ * down to 0, while no point is found. At most 100000 steps, and `timeLimit` seconds. One JSON line: the status (`Solved`, every
+ * matrix positive semidefinite up to 10⁻⁷ of the coefficients' size; `Near`, up to 10⁻³; `NotFound`; `Infeasible`, the
+ * coefficients out of reach), the unknowns of the point with the greatest least eigenvalue, and last that eigenvalue over the
+ * coefficients' size. Whatever it answers, only the exact rounding, projection and LDLᵀ below make a candidate.
+ */
+export const SOS_PY = String.raw`import json, math, time
 import numpy as np
-import scipy.sparse as sp
-import clarabel
 D = json.loads(DATA)
+start = time.time()
+limit = float(D["timeLimit"])
 sizes = [int(s) for s in D["blocks"]]
 nx = int(D["nx"])
-t = nx
-rows, cols, vals, b = [], [], [], []
-r = 0
-for row, rhs in zip(D["rows"], D["rhs"]):
-    for c, v in row:
-        rows.append(r)
-        cols.append(int(c))
-        vals.append(float(v))
-    b.append(float(rhs))
-    r += 1
-neq = r
-rows.append(r)
-cols.append(t)
-vals.append(1.0)
-b.append(1.0)
-r += 1
-k = 0
-for s in sizes:
+rows = [[(int(c), float(v)) for c, v in row] for row in D["rows"]]
+b = np.array([float(v) for v in D["rhs"]])
+# Each unknown is an entry (i, j), i <= j, of a block's Gram matrix. In svec form an off-diagonal entry is stored times
+# sqrt(2), so that the Euclidean norm of the vector is the Frobenius norm of the matrices, the norm of both projections.
+where = []
+w = np.ones(nx)
+for blk, s in enumerate(sizes):
     for j in range(s):
         for i in range(j + 1):
-            rows.append(r)
-            cols.append(k)
-            vals.append(-1.0 if i == j else -math.sqrt(2.0))
-            if i == j:
-                rows.append(r)
-                cols.append(t)
-                vals.append(1.0)
-            b.append(0.0)
-            r += 1
-            k += 1
-A = sp.csc_matrix((vals, (rows, cols)), shape=(r, nx + 1))
-P = sp.csc_matrix((nx + 1, nx + 1))
-q = np.zeros(nx + 1)
-q[t] = -1.0
-cones = [clarabel.ZeroConeT(neq), clarabel.NonnegativeConeT(1)] + [clarabel.PSDTriangleConeT(s) for s in sizes]
-settings = clarabel.DefaultSettings()
-settings.verbose = False
-settings.time_limit = float(D["timeLimit"])
-solver = clarabel.DefaultSolver(P, q, A, np.array(b), cones, settings)
-sol = solver.solve()
-print(json.dumps({"status": str(sol.status), "x": [float(v) for v in sol.x]}))
+            if i != j:
+                w[len(where)] = math.sqrt(2.0)
+            where.append((blk, i, j))
+# Facial reduction: a constraint with right-hand side 0 on diagonal entries alone, all of one sign, makes them 0, and a
+# positive semidefinite matrix with a 0 on its diagonal has its row and column 0: that monomial leaves the block's basis.
+dead = [set() for _ in sizes]
+alive = lambda c: where[c][1] not in dead[where[c][0]] and where[c][2] not in dead[where[c][0]]
+changed = True
+while changed:
+    changed = False
+    for row, rhs in zip(rows, b):
+        live = [(c, v) for c, v in row if v != 0.0 and alive(c)]
+        if rhs == 0.0 and live and all(where[c][1] == where[c][2] for c, _ in live) and (all(v > 0 for _, v in live) or all(v < 0 for _, v in live)):
+            for c, _ in live:
+                dead[where[c][0]].add(where[c][1])
+            changed = True
+A = np.zeros((len(rows), nx))
+for r, row in enumerate(rows):
+    for c, v in row:
+        if alive(c):
+            A[r, c] += float(v)
+A = A / w
+blocks = []
+k = 0
+for blk, s in enumerate(sizes):
+    n = s * (s + 1) // 2
+    keep = np.array([i for i in range(s) if i not in dead[blk]], dtype=int)
+    I = np.array([where[c][1] for c in range(k, k + n)], dtype=int)
+    J = np.array([where[c][2] for c in range(k, k + n)], dtype=int)
+    blocks.append((k, k + n, s, I, J, keep))
+    k += n
+size = float(np.max(np.abs(b), initial=0.0)) or 1.0
+# The affine set A y = b: y minus its least-norm correction, by the pseudo-inverse that lstsq gives once.
+pinv = np.linalg.lstsq(A, np.eye(A.shape[0]), rcond=None)[0]
+def affine(y):
+    return y - pinv @ (A @ y - b)
+def gram(y, blk):
+    lo, hi, s, I, J, keep = blk
+    m = np.zeros((s, s))
+    v = y[lo:hi] / w[lo:hi]
+    m[I, J] = v
+    m[J, I] = v
+    return m[np.ix_(keep, keep)]
+def lowest(y):
+    return min([float(np.linalg.eigvalsh(gram(y, blk))[0]) for blk in blocks if blk[5].size > 0], default=0.0)
+def cone(y, delta):
+    # The nearest point whose matrices are >= delta*I on the basis left: eigenvalues clipped at delta, the rest 0.
+    z = np.zeros(nx)
+    for blk in blocks:
+        lo, hi, s, I, J, keep = blk
+        if keep.size == 0:
+            continue
+        e, V = np.linalg.eigh(gram(y, blk))
+        m = np.zeros((s, s))
+        m[np.ix_(keep, keep)] = (V * np.maximum(e, delta)) @ V.T
+        z[lo:hi] = m[I, J] * w[lo:hi]
+    return z
+y = affine(np.zeros(nx))
+if float(np.max(np.abs(A @ y - b), initial=0.0)) > 1e-7 * size:
+    print(json.dumps({"status": "Infeasible", "x": [float(v) for v in y / w] + [-1.0]}))
+else:
+    # Alternating projections, from the least-norm point. A margin delta reached is doubled, up to the coefficients' size,
+    # to move the point inside the cone; one not reached in 300 steps is divided by 8, down to 0, while no point is found.
+    tol = 1e-7 * size
+    best, margin = y, lowest(y)
+    delta, tries, steps = 1e-3 * size, 0, 0
+    while steps < 100000 and time.time() - start < limit:
+        y = affine(cone(y, delta))
+        steps += 1
+        tries += 1
+        lam = lowest(y)
+        if lam > margin:
+            best, margin = y, lam
+        if lam >= 0.5 * delta and delta > 0.0:
+            if delta >= size:
+                break
+            delta, tries = min(size, 2.0 * delta), 0
+        elif tries >= 300:
+            if margin >= -tol:
+                break
+            if delta > 0.0:
+                delta, tries = (delta / 8.0 if delta > 1e-10 * size else 0.0), 0
+    status = "Solved" if margin >= -tol else ("Near" if margin >= -1e-3 * size else "NotFound")
+    print(json.dumps({"status": status, "x": [float(v) for v in best / w] + [margin / size]}))
 `;
 
 /** The denominators the Gram matrices are rounded to, coarsest first: the first that gives an exact certificate wins. */
@@ -831,7 +892,7 @@ interface SosTerm {
 }
 
 /**
- * Rounds the SDP's answer to rationals, projects it exactly onto the linear constraints, and factors each Gram
+ * Rounds the numeric answer to rationals, projects it exactly onto the linear constraints, and factors each Gram
  * matrix by exact LDLᵀ. Undefined when no rounding gives positive semidefinite matrices.
  */
 export function roundSos(f: Poly, program: SosProgram, x: readonly number[]): SosTerm[] | undefined {
@@ -926,7 +987,7 @@ function sosScripts(goal: PolyGoal, terms: readonly SosTerm[]): string[] {
 
 /**
  * (c) `lhs ≤ rhs` over `ℝ` or `ℚ` as `rhs - lhs = Σ dᵢ lᵢ² (+ Σ g · Σ d l²)`: first a plain sum of squares, then
- * with the hypotheses `0 ≤ g` as Putinar multipliers. The SDP runs in the compute tool (clarabel); the rounding,
+ * with the hypotheses `0 ≤ g` as Putinar multipliers. The numeric search runs in the compute tool (numpy, `SOS_PY`); the rounding,
  * the projection, the LDLᵀ and the check of the identity run here, exactly.
  */
 export async function sosCandidates(goal: PolyGoal, compute: ComputeTool | undefined, options: ComputeBudget): Promise<Generated> {
@@ -954,7 +1015,7 @@ export async function sosCandidates(goal: PolyGoal, compute: ComputeTool | undef
     if (blocks.length > 1) attempts.push(blocks);
   }
   if (attempts.length === 0) return { candidates: [], note: "outside the fragment: an odd degree and no hypothesis to multiply" };
-  if (compute === undefined) return { candidates: [], note: "skipped: the host offers no compute tool (compute.python with clarabel)" };
+  if (compute === undefined) return { candidates: [], note: "skipped: the host offers no compute tool (compute.python with numpy)" };
   let last = "no sum of squares found";
   for (const blocks of attempts) {
     if (blocks.some((b) => b.basis.length === 0 || b.basis.length > MAX_BASIS)) {
@@ -987,29 +1048,27 @@ export async function sosCandidates(goal: PolyGoal, compute: ComputeTool | undef
     };
     let answer: ComputeAnswer;
     try {
-      // Python only: clarabel, numpy and scipy are not in Sage's set here, and Sage refuses the imports.
+      // Python only: the program imports numpy, and Sage refuses every import.
       answer = await compute.run({ "compute.python": pythonWith(data, SOS_PY) }, { timeoutSec, ...(options.signal !== undefined ? { signal: options.signal } : {}) });
     } catch (error) {
       if (!(error instanceof ComputeUnsuited)) throw error;
-      return { candidates: [], note: `skipped: needs compute.python (clarabel); the host's compute tool here is ${error.capability}` };
+      return { candidates: [], note: `skipped: needs compute.python (numpy); the host's compute tool here is ${error.capability}` };
     }
     const out = lastJson(answer) as { status?: unknown; x?: unknown } | undefined;
     if (out === undefined || typeof out !== "object" || out === null || typeof out.status !== "string" || !Array.isArray(out.x) || out.x.length !== program.nx + 1 || !out.x.every((v) => typeof v === "number" && Number.isFinite(v))) {
       last = `${compute.capability} gave no answer in the expected form`;
       continue;
     }
-    if (!/Solved/u.test(out.status)) {
-      last = `the SDP ended ${out.status.slice(0, 40)}`;
+    // A point positive semidefinite up to 10⁻³ is rounded too: on a face with no interior the projections only come close, and
+    // the exact steps below decide.
+    if (out.status !== "Solved" && out.status !== "Near") {
+      last = `the numeric search ended ${out.status.slice(0, 40)}`;
       continue;
     }
     const x = out.x as number[];
-    if ((x[program.nx] as number) < -1e-7) {
-      last = "the SDP found no positive semidefinite Gram matrix";
-      continue;
-    }
     const terms = roundSos(f, program, x);
     if (terms === undefined) {
-      last = "no rounding of the SDP's answer gave an exact certificate";
+      last = "no rounding of the numeric answer gave an exact certificate";
       continue;
     }
     if (terms.length === 0) {

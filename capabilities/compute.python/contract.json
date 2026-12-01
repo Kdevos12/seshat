@@ -83,9 +83,9 @@
     },
     {
       "name": "a sympy Gröbner basis",
-      "purpose": "sympy's groebner, the cofactors that a linear_combination certificate needs (CX4).",
+      "purpose": "sympy's groebner, the cofactors that a linear_combination certificate needs (CX4). The basis is compared monic, since it is unique only up to scalars.",
       "input": {
-        "code": "from sympy import groebner, symbols\nx, y = symbols('x y')\n[str(p) for p in groebner([x**2 + y**2 - 1, x - y], x, y, order='lex').exprs]"
+        "code": "from sympy import Poly, groebner, symbols\nx, y = symbols('x y')\n# Up to scalars: sympy gives a primitive basis over the integers, so each element is divided by its leading coefficient.\n[str((p / Poly(p, x, y).LC(order='lex')).expand()) for p in groebner([x**2 + y**2 - 1, x - y], x, y, order='lex').exprs]"
       },
       "expect": [
         {
@@ -108,15 +108,15 @@
       ]
     },
     {
-      "name": "a clarabel SDP",
-      "purpose": "clarabel solves a semidefinite program: the least t with [[t, 1], [1, t]] positive semidefinite is 1 (the SOS stage of CX4 rests on it).",
+      "name": "numpy's eigh and lstsq",
+      "purpose": "The linear algebra the SOS stage of CX4 runs on: eigh's eigenvalues of [[1, 2], [2, 1]] are -1 and 3, and clipping them at 0 gives 3/2 [[1, 1], [1, 1]], the nearest positive semidefinite matrix; lstsq gives the least-norm solution (1, 1) of x + y = 2 and the least-squares one, 2, of x = 1, x = 3. The output is rounded to integers, so that it does not depend on how floats print.",
       "input": {
-        "code": "import clarabel\nimport numpy as np\nfrom scipy import sparse\nP = sparse.csc_matrix((1, 1))\nq = np.array([1.0])\nA = sparse.csc_matrix(np.array([[-1.0], [0.0], [-1.0]]))\nb = np.array([0.0, np.sqrt(2.0), 0.0])\nsettings = clarabel.DefaultSettings()\nsettings.verbose = False\nsolution = clarabel.DefaultSolver(P, q, A, b, [clarabel.PSDTriangleConeT(2)], settings).solve()\n(str(solution.status), round(float(solution.x[0]), 6))"
+        "code": "import numpy as np\ne, V = np.linalg.eigh(np.array([[1.0, 2.0], [2.0, 1.0]]))\nclipped = (V * np.maximum(e, 0.0)) @ V.T\nx = np.linalg.lstsq(np.array([[1.0, 1.0]]), np.array([2.0]), rcond=None)[0]\ny = np.linalg.lstsq(np.array([[1.0], [1.0]]), np.array([1.0, 3.0]), rcond=None)[0]\n([round(float(v)) for v in e], [[round(2 * float(v)) for v in r] for r in clipped], [round(1e6 * float(v)) for v in x], round(1e6 * float(y[0])))"
       },
       "expect": [
         {
           "path": "result",
-          "matches": "^\\('(SolverStatus\\.)?Solved', 1\\.0\\)$"
+          "equals": "([-1, 3], [[3, 3], [3, 3]], [1000000, 1000000], 2000000)"
         }
       ]
     },

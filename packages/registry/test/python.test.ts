@@ -427,7 +427,7 @@ describe("the contract of compute.python against the real Pyodide", { skip: real
 describe("the contract of compute.python", () => {
   it("has the plan's cases (CX3)", () => {
     const names = catalog.capabilities.get("compute.python")?.contract.map((c) => c.name) ?? [];
-    for (const name of ["exact integer arithmetic", "a sympy Gröbner basis", "a python-sat model", "a clarabel SDP", "the call's own time limit", "the memory limit", "import js is refused", "_pyodide_core is refused", "pyodide._core is refused", "no socket from JavaScript", "no network", "no file outside the scratch directory"]) {
+    for (const name of ["exact integer arithmetic", "a sympy Gröbner basis", "a python-sat model", "numpy's eigh and lstsq", "the call's own time limit", "the memory limit", "import js is refused", "_pyodide_core is refused", "pyodide._core is refused", "no socket from JavaScript", "no network", "no file outside the scratch directory"]) {
       assert.ok(names.includes(name), `the contract has no case ${name}`);
     }
   });

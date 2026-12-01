@@ -140,7 +140,7 @@ describe("harness certificates", () => {
     const report = JSON.parse(readFileSync(out, "utf8")) as CertificatePassReport;
     assert.equal(report.compute, "compute.sage");
     assert.deepEqual(report.rows.map((r) => [r.id, r.accepted]), [["ineq-01", []], ["eq-17", ["polyrith"]]]);
-    assert.equal(report.rows[0]?.notes.find((n) => n.method === "sos")?.note, "skipped: needs compute.python (clarabel); the host's compute tool here is compute.sage");
+    assert.equal(report.rows[0]?.notes.find((n) => n.method === "sos")?.note, "skipped: needs compute.python (numpy); the host's compute tool here is compute.sage");
     // Sage got one call, (b)'s, with no import; (c)'s program never reached it.
     const evaluated = sage.calls.filter((c) => c.tool === "evaluate_sage").map((c) => String(c.args.code));
     assert.equal(evaluated.length, 1);

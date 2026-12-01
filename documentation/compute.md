@@ -163,7 +163,7 @@ case fails, run the contract again with `--out FILE` to keep every output.
 Plan change CX3 (Ruling 47): a compute tool for the machine that has neither Docker nor a 4 GB
 SageMath, such as a student's laptop. `compute.python` runs Python 3.14 code in
 [Pyodide](https://pyodide.org) (MPL-2.0), CPython compiled to WebAssembly, with the packages
-Pyodide ships for it: numpy, scipy, sympy, networkx, mpmath, python-sat, highspy, clarabel and gmpy2.
+Pyodide ships for it: numpy, scipy, sympy, networkx, mpmath, python-sat, highspy and gmpy2.
 It is the same kind of tool as `compute.sage`: `direct`, stateful, the input `code` and an optional
 `timeout` (60 seconds by default, at most 300), and the output `result_type`, `result` (Python's
 `repr` of the last line's value), `stdout` and `elapsed_ms`. Its implementation `pyodide` (factory
@@ -178,7 +178,7 @@ Node that runs the harness, and no Python on the machine.
   each health check has a scope of its own too.
 - A module the code imports from the package set is loaded on that call, from the local copy; a
   module outside the set is an `ImportError`. The time a package takes to load counts in the call's
-  time limit (scipy and clarabel take a few seconds on a first import).
+  time limit (scipy takes a few seconds on a first import).
 - A call past its `timeout` cannot be interrupted inside WebAssembly, so its process is killed: the
   call fails with "timed out after N s: the interpreter was stopped, and this session's variables
   were discarded", and the next call of the scope starts a new, empty interpreter. A process that
@@ -246,14 +246,17 @@ own; the wheels can be added next to them from the release's `full/` directory
 | Package | Version | For |
 |---|---|---|
 | numpy | 2.4.6 | arrays, linear algebra |
-| scipy | 1.18.0 | sparse matrices, optimization (clarabel needs it) |
+| scipy | 1.18.0 | sparse matrices, optimization |
 | sympy | 1.14.0 | exact and symbolic algebra, Gröbner bases (`groebner`), `rsolve`, `nsimplify` |
 | networkx | 3.6.1 | graphs |
 | mpmath | 1.4.1 | arbitrary precision, `identify` |
 | python-sat | 1.8.dev26 | SAT solvers (`pysat.solvers`) |
 | highspy | 1.13.1 | linear and mixed-integer programming (HiGHS) |
-| clarabel | 0.11.1 | conic and semidefinite programming |
 | gmpy2 | 2.3.0 | fast big integers and rationals |
+
+The release also ships clarabel 0.11.1, which is not in the set: its solver stops inside Pyodide with a
+WebAssembly error ("null function or function signature mismatch"). Nothing of the harness imports it; line M10's
+sums of squares use numpy's `eigh` and `lstsq` instead ([classical.md](classical.md#the-certificate-stage-plan-change-cx4)).
 
 Not verified: the archive's name and its layout are those of Pyodide's earlier releases; the
 versions above were read from the lock file of the npm package `pyodide@314.0.7`. No interpreter
@@ -285,14 +288,14 @@ and the plan names `local` alone for Pyodide; a server that wants it adds the sa
 problem "the host's compute tool" (CA17, `RunConfig.autoTool`): the first of `COMPUTE_TOOLS`
 (`compute.sage`, then `compute.python`, in `@seshat/classical`'s `compute.ts`, which the orchestrator's
 `tools.ts` re-exports) that the host offers. The same file orders the tools for a caller that needs a
-package only one of them has (`computeOrder(["clarabel"])` puts `compute.python` first, for line M10's
-certificate stage; `computeOrder(["pysat"])` does the same for line M11's SAT encoders, plan change CX6,
+package only one of them has (`computeOrder(["numpy"])` puts `compute.python` first, for line M10's
+certificate stage, whose sums of squares import numpy; `computeOrder(["pysat"])` does the same for line M11's SAT encoders, plan change CX6,
 [models.md](models.md#sat-encoders)), and its `registryCompute` passes to the next tool when a call finds one unavailable.
 A call's code may be one text, or a text per capability (`ComputeCode`, such as `{ "compute.python": ..., "compute.sage":
 ... }`) when the code differs between the two: Sage refuses every `import`, so Python code that imports a module
 cannot run there. The tool then runs the text written for the capability that answers, passes over one the code has none
 for (without marking it unavailable), and throws `ComputeUnsuited`, with nothing sent, when the only tools left have
-none: line M10's sums of squares, whose program needs clarabel, is skipped that way on Sage alone
+none: line M10's sums of squares, whose program imports numpy, is skipped that way on Sage alone
 ([classical.md](classical.md#the-certificate-stage-plan-change-cx4)). When the run pins its
 tools at its start and that tool does not answer, the next one the host offers takes its place
 (`computeFallbacks`, `pinTools`): the run logs "compute.sage cannot be reached ...: compute.python is
@@ -311,15 +314,17 @@ so they are written for `compute.python` alone and never sent to Sage, and a hos
 
 `capabilities/compute.python/contract.json` has 19 cases: exact arithmetic, the last line and what
 was printed, a statement, variables within a scope, a new scope that starts empty, a sympy Gröbner
-basis, a python-sat model, a clarabel SDP, an error message, the call's own time limit, the memory
+basis, a python-sat model, numpy's `eigh` and `lstsq`, an error message, the call's own time limit, the memory
 limit (run with `memoryMb` 256, the case's own `settings`, and an allocation of 400 MB that only the
 cap refuses), `import js`, `pyodide.ffi`, `_pyodide_core` and `pyodide._core` refused, no socket from
 JavaScript reached past the import guard, no network, no file outside the scratch directory, and
 files in it. They need the real Pyodide: `pnpm harness contract compute.python` on a host with
 `PYODIDE_DIR`, and `packages/registry/test/python.test.ts` runs them when `PYODIDE_DIR` is set and
-skips them otherwise. They have not run: the expectations of the sympy, python-sat and clarabel
-cases are written from those libraries' documentation, and whether Pyodide's clarabel has its
-semidefinite cone is what the SDP case checks.
+skips them otherwise. The Gröbner case compares the basis with each element divided by its leading
+coefficient, since a reduced basis is unique only up to scalars and sympy 1.14 gives it primitive over
+the integers (`2*y**2 - 1` for `y**2 - 1/2`). The numpy case checks what the sums of squares rest on:
+`eigh` and the eigenvalues clipped at 0, a least-norm and a least-squares solution by `lstsq`, its output
+rounded to integers so that it does not depend on how floats print.
 
 `pnpm test` runs the implementation against a stand-in for Pyodide
 (`packages/registry/test/fixtures/pyodide/pyodide.mjs`, a module with Pyodide's `loadPyodide` that
@@ -342,7 +347,7 @@ first-cases code run by a `python3` when the machine has one.
 
 - `compute.python` has never run against the real Pyodide: its contract, its health on Linux, macOS
   and Windows, and the time Pyodide and its packages take to load. To check there besides: that
-  loading a package (scipy, clarabel) still works with every module of Pyodide's refused and removed
+  loading a package (scipy, sympy) still works with every module of Pyodide's refused and removed
   from `sys.modules` (a late import of Pyodide's that the guard does not recognise as Pyodide's would
   be refused), that Pyodide reads the orphan watch's interrupt buffer (`setInterruptBuffer`), and
   whether the process runs with `--disallow-code-generation-from-strings`, which would close the

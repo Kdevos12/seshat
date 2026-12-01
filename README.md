@@ -397,7 +397,7 @@ flowchart TB
   battery -->|"Lean files"| leancheck
   battery -->|"a success is submitted<br/>through validate"| fast
   battery -->|"no tactic closed<br/>a goal tagged E6"| certs
-  certs -->|"Gröbner cofactors,<br/>an SDP by clarabel"| python
+  certs -->|"Gröbner cofactors,<br/>a Gram matrix by numpy"| python
   certs -->|"Lean text written from integers,<br/>rationals and the goal's names,<br/>submitted through validate"| fast
   m10 -->|"SMT-LIB, TPTP"| smtz3 & vampire & eprover
   smtz3 & vampire & eprover -->|"unsat is evidence,<br/>premises go to grind,<br/>aesop, hammer"| battery

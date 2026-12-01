@@ -144,12 +144,28 @@ certificate that a plain Mathlib checks, with no model call, in this order, befo
 |---|---|---|---|
 | (a) modular obstruction (`cert.modular`) | an equation over `ℤ` or `ℕ`: a hypothesis, or the conclusion's `≠`, `¬ (a = b)` or `¬ ∃ xs, a = b` | the moduli `m ≤ maxModulus` (default 64, at most 4096 residue tuples) where the equation has no solution, in TypeScript; the two with the fewest tuples | `have h := congrArg (Int.cast : ℤ → ZMod m) h₀`, `push_cast at h`, `revert h`, `generalize (x : ZMod m) = r` per variable, `revert r ...`, `decide` (`exfalso` first when the conclusion is not `False`) |
 | (b) local polyrith (`cert.polyrith`) | an equation over `ℤ`, `ℚ`, `ℝ` or `ℂ` and at least one equation hypothesis, at most 6 variables | in the compute tool. On `compute.python` (`POLYRITH_PY`): sympy's Gröbner basis says whether the conclusion lies in the ideal of the hypotheses, then an ansatz of growing degree (up to 2 above the goal's) solved exactly over `Fraction` gives cofactors. On `compute.sage` (`POLYRITH_SAGE`, with no `import`, which Sage refuses): the ideal in `PolynomialRing(QQ, n, "v")` gives the membership and Singular's `lift` the cofactors over `ℚ`; over `ℤ`, a lift with denominators makes it run the same ansatz over Sage's rationals | `linear_combination (c₁) * h₁ + (c₂) * h₂`; over `ℤ` only integer cofactors (the program then tries small integers, -2 to 2, for up to three free unknowns of a solution with denominators, and the next degree, before giving up) |
-| (c) sums of squares (`cert.sos`) | `a ≤ b` (or `≥`) over `ℝ` or `ℚ`, at most 6 variables, Gram bases of at most 36 monomials, at most 150 linear constraints (the exact projection cannot be cut short) | first a plain sum of squares on the Newton polytope's box, then with every hypothesis `g ≥ 0` (`≤`, `<` between polynomials) as a Putinar multiplier; clarabel in the compute tool maximizes `t` with every Gram matrix `⪰ t·I`; here the answer is rounded to rationals (denominators 1 to 10⁸, coarsest first), projected exactly onto the linear constraints, and factored by exact LDLᵀ | `nlinarith [sq_nonneg (l₁), mul_nonneg hpos (sq_nonneg (l₂)), ...]` (each multiplier `have hpos : 0 ≤ g := by linarith`), then the identity `have hsos : 0 ≤ d₁ * (l₁) ^ 2 + ... := add_nonneg ...` closed by `linear_combination hsos` |
+| (c) sums of squares (`cert.sos`) | `a ≤ b` (or `≥`) over `ℝ` or `ℚ`, at most 6 variables, Gram bases of at most 36 monomials, at most 150 linear constraints (the exact projection cannot be cut short) | first a plain sum of squares on the Newton polytope's box, then with every hypothesis `g ≥ 0` (`≤`, `<` between polynomials) as a Putinar multiplier; in the compute tool, numpy alone looks for Gram matrices inside the positive semidefinite cone (below); here the answer is rounded to rationals (denominators 1 to 10⁸, coarsest first), projected exactly onto the linear constraints, and factored by exact LDLᵀ | `nlinarith [sq_nonneg (l₁), mul_nonneg hpos (sq_nonneg (l₂)), ...]` (each multiplier `have hpos : 0 ≤ g := by linarith`), then the identity `have hsos : 0 ≤ d₁ * (l₁) ^ 2 + ... := add_nonneg ...` closed by `linear_combination hsos` |
 | (d) Bernstein subdivision (`cert.bernstein`) | `a ≤ b` or `a < b` over `ℝ` or `ℚ`, every variable of `b - a` between numeral bounds in the hypotheses, at most 64 coefficients a box | in TypeScript: the Bernstein coefficients of `b - a` on the box, the box split at the midpoint of its widest side until each box's coefficients are nonnegative (positive for `<`), at most `maxBoxes` (default 16) boxes; a negative value at a corner stops it | one `rcases le_total x c with h \| h` per split, and on each box `linarith` (a second candidate: `nlinarith`) with the Bernstein products `mul_nonneg (pow_nonneg (sub_nonneg.2 h₀) i) (pow_nonneg (sub_nonneg.2 h₁) j)` as hints |
 
 The goal is read by `readPolyGoal`: variables of one number sort, the hypotheses that are polynomial relations
 (the others are left aside), and a conclusion behind `∀` binders and `→` hypotheses, which the candidate
 introduces first (`intro`, `rintro`). A goal outside a method's fragment gets a note saying why, and no call.
+
+**(c)'s numeric search.** The program (`SOS_PY`) uses numpy alone, `linalg.eigh` and `linalg.lstsq`, no SDP
+solver: Pyodide 314.0.7's clarabel stops with a WebAssembly error ("null function or function signature mismatch")
+inside its solver, and Sage refuses every import. It first takes out of each Gram basis the monomials whose diagonal
+entry a constraint forces to 0 (a constraint with right-hand side 0 on diagonal entries alone, all of one sign), then
+alternates two projections, in the Frobenius norm: onto the affine set of Gram matrices that match the polynomial's
+coefficients (the pseudo-inverse of the constraints, taken once by `lstsq`), and onto the matrices `⪰ δ·I` (each
+block's eigenvalues clipped at `δ` by `eigh`). It starts with `δ` at 10⁻³ of the largest coefficient and doubles it
+each time the point reaches it, up to that coefficient, so that the point lies inside the cone and rounding keeps it
+positive semidefinite; a margin not reached in 300 steps is divided by 8, down to 0, while no point is found. It stops
+after 100000 steps or at its time limit, and returns the point with the greatest least eigenvalue: `Solved` when every
+matrix is positive semidefinite up to 10⁻⁷ of the largest coefficient, `Near` up to 10⁻³. Both are rounded here (on a
+face of the cone with no interior the projections only come close); `NotFound` and `Infeasible` are not. The answer
+decides nothing: a wrong or imprecise one gives no candidate, since the rounding, the exact projection and the exact
+LDLᵀ do. Alternating projections are slower than an interior-point solver where the Gram matrices lie on the cone's
+boundary (no interior, as for Vasc's inequality): there they may not come close enough in a call's time.
 
 **Trust.** Every candidate is a Lean text written by the stage from integers, rationals, the goal's own variable
 and hypothesis names and fresh names it checks are unused; nothing a tool printed reaches it verbatim. A tool's
@@ -158,7 +174,7 @@ to the conclusion, or a Gram matrix whose exact LDLᵀ has a negative pivot give
 certificate rests on is checked here, exactly, before Lean sees it. The text then passes the screen
 (`leanTextProblems`), is checked as `example <statement> := by <certificate>` by `lean.check` (a tool run of
 `line:M10`, id `m10:cert.<method>`), and a success goes through `validate` exactly as a tactic's does: the stage
-changes no status, and `native_decide` is never written. The SDP value, the residues and the coefficients are
+changes no status, and `native_decide` is never written. The numeric Gram matrices, the residues and the coefficients are
 evidence at most, and are not recorded as anything else.
 
 **Budget and journal.** The stage spends the battery's budget: on a goal tagged E6 that some method's fragment
@@ -167,8 +183,8 @@ compute tool), the tactics run under `cpuBudgetSec` minus `certificateSec` (defa
 one that none holds, they get the whole budget and the stage only writes its notes. The stage spends what is left,
 Lean time and compute time together, each Lean check at most 30 s and each compute call at most 30 s, the
 interpreter's start included (the registry's limit on the call covers it); (c) takes its time again before its
-Putinar program, which gets what the plain one left, and gives clarabel 0.8 of a call's time as its `time_limit`, so
-that the solver returns a status rather than being stopped with its interpreter. The methods run in the order of
+Putinar program, which gets what the plain one left, and gives its numeric search 0.8 of a call's time as its `timeLimit`, so
+that the search returns its best point rather than being stopped with its interpreter. The methods run in the order of
 the table, but a method that needs no tool and can take the goal keeps a slice of the budget (a quarter, at most
 30 s) from the methods before it, so that (b) and (c) cannot spend the time of (d). When the
 reserve cut the tactics short and the stage closes nothing, what it left of the budget goes back to the tactics
@@ -179,14 +195,14 @@ failed.
 
 **The compute tool.** (b) and (c) use the host's compute tool through the registry (`registryCompute` in
 `compute.ts`, which also holds the run's order, `COMPUTE_TOOLS`, so that there is one list): the stage needs
-clarabel (`CERTIFICATE_NEEDS`), so `compute.python` (CX3; its pinned packages have sympy and clarabel) comes first,
+numpy (`CERTIFICATE_NEEDS`), so `compute.python` (CX3; its pinned packages have sympy and numpy) comes first,
 and `compute.sage` when the host does not offer Python or a call finds it unavailable (no Pyodide), for that call and
 the goal's later ones. Sage refuses every `import` ("Import statements are disabled for Sage executions"), so each
 call gives a program per tool (`ComputeCode`), and the tool runs the one written for the capability that answers: (b)
 has one for each (the data is a literal there, since `json` cannot be imported; the program uses only plain
 statements and loops, no function or comprehension, and prints the same JSON line, which the same strict reader
-takes). (c) needs clarabel, numpy and scipy, which only Python has: its program is Python's alone, so on Sage it is
-not sent, and the note says "skipped: needs compute.python (clarabel); the host's compute tool here is compute.sage"
+takes). (c)'s program imports numpy, which Sage refuses: it is Python's alone, so on Sage it is
+not sent, and the note says "skipped: needs compute.python (numpy); the host's compute tool here is compute.sage"
 (`ComputeUnsuited`). One session per goal (scope `m10:<problem>:<claim>:certificates`), released when the goal's
 battery ends; every call is a tool run. Without either, (b) and (c) are skipped with the note "the host offers no
 compute tool"; (a) and (d) need none. `applicableCertificates` still counts (c) on a host with Sage alone, so the stage's
@@ -221,9 +237,9 @@ checked to have no import, function or comprehension, runs on CPython with the f
 `QQ`, `PolynomialRing`, the ideal and `lift`). Unchecked: that
 `push_cast` and `generalize` leave the residues as written and that kernel `decide` on `ZMod m` finishes within
 30 s for the larger tuples; that `linear_combination` closes `≤` goals on Mathlib for Lean 4.27.0; that `linarith`
-expands the Bernstein products (else the `nlinarith` candidate); clarabel's `PSDTriangleConeT` order (upper
-triangle by columns, off-diagonal scaled by √2, as the program assumes; a wrong order gives matrices the exact
-check refuses, so no false candidate); whether its precision suffices for olympiad inequalities; (b)'s program on a
+expands the Bernstein products (else the `nlinarith` candidate); (c)'s program on Pyodide's numpy (it runs in the
+tests on CPython's numpy, a stand-in), and whether its alternating projections come close enough, within a call's
+time, to the olympiad inequalities whose Gram matrices lie on the cone's boundary; (b)'s program on a
 real Sage behind sagemath-mcp: that its allowlist offers `PolynomialRing`, `QQ` and the builtins the program uses
 (`int`, `str`, `tuple`, `dict`, `zip`, `sum`, `max`, `len`, `range`), that `PolynomialRing(QQ, 1, "v")` is a
 multivariate ring (the program reads exponent tuples), and that `exponents()` and `coefficients()` come in the same

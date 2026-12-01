@@ -9,7 +9,7 @@
     "testing a statement on small cases before trying to prove it, and searching for a counterexample or a witness",
     "exact and symbolic computation: integers, rationals, polynomials, Gröbner bases, sums, limits (sympy)",
     "searching a finite space: a SAT model (python-sat), an integer program (highspy), a graph with a property (networkx)",
-    "numerical certificates: a semidefinite program (clarabel), a high-precision constant (mpmath), whose result a Lean proof then checks"
+    "numerical certificates: a positive semidefinite matrix found with numpy's linear algebra, a high-precision constant (mpmath), whose result a Lean proof then checks"
   ],
   "whenNot": [
     "proving the theorem: a computation is evidence, not a proof; only lean_check decides",
@@ -137,7 +137,6 @@
         "mpmath": "1.4.1",
         "python-sat": "1.8.dev26",
         "highspy": "1.13.1",
-        "clarabel": "0.11.1",
         "gmpy2": "2.3.0"
       },
       "settings": {

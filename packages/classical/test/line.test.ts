@@ -259,7 +259,7 @@ describe("the certificate stage in the line (plan change CX4)", () => {
   const SOS = "(a b : ℝ) : 2 * a * b ≤ a ^ 2 + b ^ 2";
   const HINTS = "nlinarith [sq_nonneg (a - b)]";
 
-  /** A compute tool whose clarabel returns the Gram matrix of (a - b)², and counts its sessions. */
+  /** A compute tool whose numeric search returns the Gram matrix of (a - b)², and counts its sessions. */
   function compute() {
     const tool = {
       capability: "compute.python",
@@ -268,7 +268,7 @@ describe("the certificate stage in the line (plan change CX4)", () => {
       scopes: [] as string[],
       async run(code: ComputeCode) {
         tool.calls++;
-        assert.ok(codeFor(code, "compute.python")?.includes("clarabel"));
+        assert.ok(codeFor(code, "compute.python")?.includes("import numpy as np"));
         return { stdout: `${JSON.stringify({ status: "Solved", x: [1, -1, 1, 0] })}\n` };
       },
       async release() {
