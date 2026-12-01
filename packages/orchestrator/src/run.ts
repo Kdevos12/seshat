@@ -84,7 +84,7 @@ import { RunSetupError } from "./setup-error.ts";
 import { docstringOf, LIT_SEARCH } from "@seshat/lit";
 import { checkIntake, type IntakeConfig, INTAKE_P_SUCCESS, intakeStep, recordConsent } from "./intake.ts";
 import { checkConsult, type ConsultConfig } from "./consult.ts";
-import { describeRoles, RoleBook, type RolesConfig, resolveRoles } from "./roles.ts";
+import { describeRoles, RoleBook, roleWarnings, type RolesConfig, resolveRoles } from "./roles.ts";
 import { recordSketch, sketchProblem } from "./sketch.ts";
 import { checkTools, COMPUTE_TOOLS, computeFallbacks, pinTools, toolName } from "./tools.ts";
 import { fileStatement } from "./solve-tools.ts";
@@ -1093,6 +1093,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     log(`run ${runId}: ${o.problems.length} problem(s) of ${o.index.benchId} with ${config.model} on host ${registry.host.host}, in ${o.dir}`);
     log(`shape: ${describeShape(runShape(config))}`);
     if (config.roles !== undefined && describeRoles(config.roles) !== "") log(`roles: ${describeRoles(config.roles)}`);
+    for (const warning of config.roles !== undefined ? roleWarnings(config.roles) : []) log(`warning: ${warning}`);
     for (const note of pinned.notes) log(note);
     log(certifierNote);
     if (leanEnvNote !== undefined) log(leanEnvNote);
@@ -1134,7 +1135,13 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
   // given on purpose (--run-budget-usd, a turn's usd), and said in the log otherwise (the default per-problem budget
   // is always there, and a free local model is legitimate).
   const roleModels = new Set<string>(
-    config.roles === undefined ? [] : [...Object.entries(config.roles).flatMap(([, role]) => (typeof (role as { model?: unknown }).model === "string" ? [(role as { model: string }).model] : []))],
+    config.roles === undefined
+      ? []
+      : [
+          ...Object.entries(config.roles).flatMap(([, role]) => (typeof (role as { model?: unknown }).model === "string" ? [(role as { model: string }).model] : [])),
+          // A role's `deeper` model (MM1) is charged at its own price like any role model, so an unpriced one is refused under a cap as well.
+          ...Object.values(config.roles).flatMap((role) => (typeof (role as { deeper?: { model?: unknown } }).deeper?.model === "string" ? [(role as { deeper: { model: string } }).deeper.model] : [])),
+        ],
   );
   for (const name of [...new Set([...ranking.order, ...roleModels])]) {
     const slash = name.indexOf("/");

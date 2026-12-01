@@ -104,7 +104,7 @@ export function checkRoles(roles: RolesConfig): string[] {
       problems.push(`roles.${role} must be an object`);
       continue;
     }
-    for (const key of Object.keys(config)) if (!["model", "settings", "deeper"].includes(key)) problems.push(`roles.${role}.${key}: unknown key; a role has model, settings and deeper`);
+    // A key of a role other than these is ignored, as it was before `deeper` (a settings file or a recorded run that holds one keeps working); `roleWarnings` names it.
     checkUse(`roles.${role}`, config);
     const deeper = config.deeper;
     if (deeper === undefined) continue;
@@ -122,6 +122,17 @@ export function checkRoles(roles: RolesConfig): string[] {
     if (roles.planner === undefined) problems.push("roles.escalation goes with roles.planner: it is the planner's");
   }
   return problems;
+}
+
+/** The keys of a role that are not `model`, `settings` or `deeper`: ignored, and said in the start log so that a misspelt `deeper` is seen (plan change MM1). */
+export function roleWarnings(roles: RolesConfig): string[] {
+  const warnings: string[] = [];
+  for (const role of ROLES) {
+    const config = roles[role] as unknown;
+    if (typeof config !== "object" || config === null) continue;
+    for (const key of Object.keys(config)) if (!["model", "settings", "deeper"].includes(key)) warnings.push(`roles.${role}.${key}: unknown key, ignored; a role has model, settings and deeper`);
+  }
+  return warnings;
 }
 
 /** Looks every model a `roles` setting names up, so that a name or a key that is missing stops the run before any spend; the error names the role. */

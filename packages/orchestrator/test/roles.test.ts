@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { HarnessEvent } from "@seshat/core";
 import { createM12Line } from "@seshat/scheduler";
 import { buildReport, describeSet, RunSetupError, renderRunReport } from "../src/index.ts";
-import { checkRoles, describeRoles, PlannerEscalation, RoleBook } from "../src/roles.ts";
+import { checkRoles, describeRoles, PlannerEscalation, RoleBook, roleWarnings } from "../src/roles.ts";
 import { BP_AUX, BP_PROOF, blueprintAnswer, HARD_AUX, LEFT_STUB } from "./blueprint-helpers.ts";
 import { liftAnswer } from "./lift-helpers.ts";
 import { call, check, DemoLean, demoRun, ofType, pricedRegistry, say } from "./m0-helpers.ts";
@@ -290,7 +290,14 @@ describe("a model by depth (MM1)", () => {
     assert.match(checkRoles({ planner: { deeper: { model: "nonesuch" } } }).join(";"), /roles\.planner\.deeper\.model "nonesuch": expected provider\/id/);
     assert.match(checkRoles({ planner: { deeper: { settings: { temperature: 3 } } } }).join(";"), /roles\.planner\.deeper\.settings\.temperature must be a number from 0 to 2/);
     assert.match(checkRoles({ planner: { deeper: { modle: DEEP } } } as never).join(";"), /roles\.planner\.deeper\.modle: unknown key/);
-    assert.match(checkRoles({ planner: { deep: { model: DEEP } } } as never).join(";"), /roles\.planner\.deep: unknown key/);
+    // An unknown key of a role is ignored, as before MM1 (a settings file or a recorded run that holds one keeps working), and named in the start log.
+    assert.deepEqual(checkRoles({ planner: { deep: { model: DEEP } } } as never), []);
+    assert.deepEqual(roleWarnings({ planner: { deep: { model: DEEP } }, hole: { model: HOLE } } as never), ["roles.planner.deep: unknown key, ignored; a role has model, settings and deeper"]);
+    // A deeper model with no price is refused under a dollar cap, as any role model is.
+    await assert.rejects(
+      planner({ planner: { deeper: { model: ADVISOR } } }, { extraPrices: { advisor: 0 }, config: { budget: { problemUsd: 5, runUsd: 10 } } }),
+      (error: unknown) => error instanceof RunSetupError && /faux\/advisor has no price/.test(error.message),
+    );
     await assert.rejects(redrafted({ planner: { deeper: { model: "faux/nonesuch" } } }), (error: unknown) => error instanceof RunSetupError && /roles\.planner\.deeper\.model "faux\/nonesuch"/.test(error.message));
     assert.equal(describeRoles({ planner: { model: PLANNER, deeper: { model: DEEP, settings: { temperature: 0.1 } } } }), "planner on faux/planner, deeper on faux/deep (temperature 0.1)");
     const book = new RoleBook({ planner: { model: PLANNER, settings: { temperature: 0.2 }, deeper: { model: DEEP } } }, { model: "faux/prover", thinkingLevel: "medium" });
