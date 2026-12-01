@@ -46,7 +46,7 @@ command, with the same environment allowlist, time limit and gate.
 
 | Cap | Job | Default | What it bounds |
 |---|---|---|---|
-| `budget.usd`, `budget.seconds` | `fill`, `port` | none | the dollars and seconds passed to the agent as `{budget_usd}` and `{budget_seconds}`; over ACP a reported cost at `budget.usd` cancels the turn |
+| `budget.usd`, `budget.seconds` | `fill`, `port` | none (`{budget_seconds}` is then the `timeoutSec`) | the dollars and seconds passed to the agent as `{budget_usd}` and `{budget_seconds}`; over ACP a reported cost at `budget.usd` cancels the turn |
 | `timeoutSec` | `fill`, `port` | 3600 | the agent's run, killed at it |
 | `build.timeoutSec` | `fill`, `port` | 3600 | the gate's build |
 | `maxHoles` | `hole` | 1 | holes handed over per problem |

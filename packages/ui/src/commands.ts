@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import { classifyStatement, DEFAULTS_NAMES, parseSettings, resolveModel, resolveRoles, type RolesConfig, RunSetupError } from "@seshat/orchestrator";
-import { newId } from "@seshat/core";
+import { newId, readEvents } from "@seshat/core";
 import type { KeyScope } from "./jobs.ts";
 import { readResumeInfo, readRun, runDirectory } from "./reader.ts";
 
@@ -131,6 +131,20 @@ function runModel(dir: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The key scope of a run taken up again (`resume`, `campaign --resume`): its own model's provider, and the providers of the roles and consult model
+ * that `run.started` recorded (a resumed run keeps the roles it began with, MM2), as `plan` gives a new run. A run whose model cannot be read gets every key.
+ */
+function runScope(dir: string): KeyScope {
+  let config: unknown;
+  try {
+    config = readEvents(join(dir, "journal.jsonl")).find((e) => e.type === "run.started")?.data.config;
+  } catch {
+    config = undefined;
+  }
+  return scopeOf(runModel(dir), settingsModels(config));
 }
 
 function flag(name: string, value: string | number | undefined): string[] {
@@ -334,15 +348,15 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: true,
-        // The run's own model, as its journal says; a run whose model cannot be read gets every stored key.
-        keys: scopeOf(runModel(dir)),
+        // The run's own model and its roles' models, as its journal says; a run whose model cannot be read gets every stored key.
+        keys: runScope(dir),
       };
     }
     case "campaign": {
       // Takes up a campaign whose supervisor ended (UX15): everything is read from its journal, so nothing else is asked. It may be
       // started detached, so that it outlives this page; a command already working on the run refuses it.
       const { dir, runId } = existingRun(ctx, body);
-      return { kind: "campaign", argv: ["campaign", "--resume", dir], dir, runId, mayDetach: true, keys: scopeOf(runModel(dir)) };
+      return { kind: "campaign", argv: ["campaign", "--resume", dir], dir, runId, mayDetach: true, keys: runScope(dir) };
     }
     case "hint": {
       const { dir, runId } = existingRun(ctx, body);

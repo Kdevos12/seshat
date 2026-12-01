@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { externalAgentChoices, readSettingsFile, RUN_PARAMETERS, setConfig, settingsFileKeys, solveDefaultsOf, solveSettings, studentLines } from "@seshat/orchestrator";
 import { started, type Started } from "./helpers.ts";
-import { fauxModels } from "../../orchestrator/test/m0-helpers.ts";
+import { Journal } from "@seshat/core";
+import { fauxModels, tempDir } from "../../orchestrator/test/m0-helpers.ts";
 import { plan } from "../src/commands.ts";
 
 const open: Started[] = [];
@@ -237,5 +238,18 @@ describe("the model pickers of roles (plan change MM2)", () => {
     const planned = plan("solve", { statement: "x", mode: "prose", maxUsd: 1, model: "acme/m", settings: { roles: { planner: { model: "faux/planner", deeper: { model: "other/deep" } }, hole: { model: "acme/m2" } } } }, { runsDir: "/nonexistent" });
     assert.deepEqual(planned.keys, { mode: "provider", provider: "acme", also: ["faux", "other"] });
     assert.deepEqual(plan("solve", { statement: "x", mode: "prose", maxUsd: 1, model: "acme/m" }, { runsDir: "/nonexistent" }).keys, { mode: "provider", provider: "acme" }, "no roles: as before");
+  });
+
+  it("gives a resumed run, and a campaign taken up again, the keys of the roles its journal recorded", () => {
+    const runsDir = tempDir();
+    const dir = join(runsDir, "run_roles");
+    mkdirSync(dir, { recursive: true });
+    const journal = Journal.open(dir, "run_roles");
+    journal.emit("run.started", { runId: "run_roles", benchId: "b", problems: 1, host: "local", config: { model: "acme/m", roles: { planner: { model: "faux/planner", deeper: { model: "other/deep" } } }, consult: { model: "third/c" } } }, "orchestrator");
+    journal.close();
+    writeFileSync(join(dir, "resume.json"), JSON.stringify({ checkout: "/some/checkout" }));
+    const scope = { mode: "provider", provider: "acme", also: ["faux", "other", "third"] };
+    assert.deepEqual(plan("resume", { runId: "run_roles" }, { runsDir }).keys, scope);
+    assert.deepEqual(plan("campaign", { runId: "run_roles" }, { runsDir }).keys, scope);
   });
 });

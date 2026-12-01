@@ -231,7 +231,7 @@ command and `unsandboxed`, the variables the agent gets, the caps `maxHoles`, `r
 not counted, only its time limit stops it, and the run refuses it unless `allowUnmetered` is on. `repo`, `ref` and the ACP settings stay under
 "Edit as JSON", which keeps what the fields do not set. **No key is typed into the panel**: the variables are entered by name (`NAME`, or
 `NAME=OTHER` to pass the variable `OTHER` under the name `NAME`) and written as `${env:NAME}`; `plan` refuses an `env` value that is not such a
-reference (`agentKeyProblem`), so the file under `runs/_inputs` never holds a key in clear. `harness solve` and `harness run` read the
+reference (`agentKeyProblem`), so the file under `runs/_inputs` holds no value of the agent's environment in clear. A key in `command`, `sandbox` or the ACP settings is written `${env:NAME}` too and expanded the same way; the server cannot tell a key typed there in clear, so it does not refuse one. `harness solve` and `harness run` read the
 references from their environment when they read the file (`withAgentKeys` in `settings-file.ts`; a variable that is not set stops the
 command before anything is spent), and the values go to `externalAgent.secrets`, hidden in what the job records, as with
 `--external-agent-config`. The setting still needs `longProof` and line M12 with its option `blueprints`, which `checkConfig` asks for.
@@ -246,7 +246,7 @@ says the price of the one chosen; a name can also be typed. A picker left empty 
 On start the server looks the models up with the function `harness run|solve` uses at its start (`resolveRoles` over `resolveModel`), so an
 unknown model, or a provider with no credentials, is refused with the command line's words (`roles.hole.model "x/y": unknown model ...`),
 and nothing starts or is written (`checkSettingsModels`). The command then gets the keys of the roles' providers besides the run model's
-(`KeyScope.also`). `harness solve`'s defaults line names the roles of the settings file (`roles (asked for with --role or a settings file): ...`).
+(`KeyScope.also`), and so does a resume or a campaign taken up again from the page, from the roles its `run.started` recorded. `harness solve`'s defaults line names the roles of the settings file (`roles (asked for with --role or a settings file): ...`).
 
 ![The settings panel of the start form](images/ui-settings.png)
 
