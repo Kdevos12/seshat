@@ -71,7 +71,8 @@ describe("the draft from the informal proof, lifted by Lean (LP2, DP1)", () => {
     assert.deepEqual(draft?.uses, [[], [], []]);
     assert.equal(ofType(events, "edge.added").filter((e) => e.data.kind === "decomposes_into").length, 1);
     assert.equal(planned(events).length, 1);
-    assert.match(prompts[0] ?? "", /Draft prompt draft-1\. /);
+    // `longProof` sets M12's `localDefs`: the draft may declare definitions (VL5a).
+    assert.match(prompts[0] ?? "", /Draft prompt draft-2\. /);
     assert.match(prompts[0] ?? "", /-- step 1: <the informal step, in one line>/);
     assert.match(prompts[0] ?? "", /> Proof\. Step 1/);
     // The informal proof sets no status: only Lean's checks do, and none made the target proved.
@@ -331,7 +332,7 @@ describe("local recursion on a hole that is too hard (DP7)", () => {
     const [call, ...rest] = planned(events);
     assert.equal(rest.length, 0);
     assert.equal(call?.data.line, "M12");
-    assert.match(prompts[0] ?? "", /Draft prompt draft-1\. /);
+    assert.match(prompts[0] ?? "", /Draft prompt draft-2\. /);
     assert.match(prompts[0] ?? "", /theorem target \(n : ℕ\) : n \+ 2 = 2 \+ n/);
     assert.match(prompts[0] ?? "", /checked by no one and not by Lean/);
     assert.match(prompts[0] ?? "", /> step 1: two commutes with n/);
@@ -535,3 +536,87 @@ describe("suspicion has a price (VL4)", () => {
   });
 });
 
+
+describe("a local theory: the draft's DEFS region (VL5a)", () => {
+  const DEFS = "def aux_double (n : ℕ) : ℕ := n + n";
+  const STEPS = `-- step 1: zero is a left identity
+have h_1 : 0 + n = n := by sorry
+-- step 2: doubling
+have h_2 : aux_double n = n + n := by sorry
+exact main_ok`;
+  const draftWith = (defs: string, proof: string) => say(JSON.stringify({ defs, proof }));
+  /** The simulated Lean, with one rule more: a file that names `aux_double` and does not define it does not compile. */
+  const withDefs = (code: string) => (code.includes("aux_double") && !code.includes("def aux_double") ? { messages: [{ severity: "error" as const, pos: { line: 1, column: 0 }, text: "unknown identifier 'aux_double'" }] } : liftAnswer(code));
+  async function runDefs(responses: unknown[], options: Record<string, unknown> = {}) {
+    const lean = new DemoLean(withDefs);
+    const result = await demoRun({
+      lines: { M12: createM12Line() },
+      config: {
+        lines: ["M12"], provers: 1, sessions: 1, informalFirst: {}, triage: true, longProof: {},
+        lineOptions: { M12: { blueprints: true, refine: true, holeSessions: 1, rounds: 1, ageRatio: 1, weightRatio: 0, maxInnerTasks: 0, ...options } },
+      },
+      lean,
+      responses: responses as never,
+    });
+    return { ...result, lean };
+  }
+
+  it("a draft with a def gives holes that type-check with it: each hole naming it carries it in its header, and it is locked once the draft is checked", { timeout: 60000 }, async () => {
+    const prompts: string[] = [];
+    const { events, faux, lean } = await runDefs([...informal, ((c: Context) => { prompts.push(sessionPromptOf(c)); return draftWith(DEFS, STEPS); }) as never, check("exact bad"), say("Notes.")]);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.match(prompts[0] ?? "", /Draft prompt draft-2\. /);
+    assert.match(prompts[0] ?? "", /The DEFS region:\n- If the steps need a notion/);
+    assert.match(prompts[0] ?? "", /\{"defs": the DEFS region/);
+    const [draft] = nodes(events, "m12_sketch");
+    assert.equal(draft?.healthy, true, String(draft?.problem ?? draft?.errors));
+    assert.deepEqual(draft?.names, ["aux_h_1", "aux_h_2"]);
+    const holes = ofType(events, "claim.created").filter((e) => e.actor === "line:M12" && (e.data.gloss ?? "").startsWith("aux_h_"));
+    const doubling = holes.find((e) => String(e.data.statement).includes("aux_double"));
+    const plain = holes.find((e) => !String(e.data.statement).includes("aux_double"));
+    assert.match(String(doubling?.data.header), /def aux_double \(n : ℕ\) : ℕ := n \+ n/, "the hole that names the definition carries it");
+    assert.doesNotMatch(String(plain?.data.header ?? ""), /aux_double/, "a hole that names none carries nothing");
+    // Every file Lean saw that names the definition has it: none was refused for an unknown identifier.
+    const naming = lean.calls.filter((c) => c.code.includes("aux_double"));
+    assert.ok(naming.length > 0);
+    for (const c of naming) assert.ok(c.code.includes("def aux_double"), c.code);
+    // The draft was checked, so its definition is locked into the file before the first outer session, and the session's node records it (LP3).
+    const locked = ofType(events, "node.recorded").filter((e) => e.data.kind === "accepted_lemmas").flatMap((e) => ((e.data.data as { lemmas?: Array<{ name: string }> }).lemmas ?? []).map((l) => l.name));
+    assert.deepEqual(locked, ["aux_double"]);
+    assert.equal(ofType(events, "claim.status_changed").some((e) => e.data.to === "proved"), false);
+  });
+
+  it("the holes proved with the definition compose into the target through validate, the definition at the head of the composed AUX", { timeout: 60000 }, async () => {
+    const { events, faux, lean } = await runDefs([...informal, draftWith(DEFS, STEPS), check("exact hole_ok"), check("exact hole_ok")], { maxInnerTasks: 8 });
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const target = ofType(events, "problem.registered")[0]?.data.claimId;
+    const [draft] = nodes(events, "m12_sketch");
+    // The decomposition's link lemma is stated under the header with the definition, and Lean checked it.
+    assert.ok(ofType(events, "edge.status_changed").some((e) => e.data.edgeId === draft?.edgeId && e.data.to === "lean_checked"), "the link lemma is checked by Lean");
+    assert.deepEqual(nodes(events, "m12_session").map((n) => n.verdict), ["proved", "proved"]);
+    assert.ok(nodes(events, "derivation").some((d) => d.claimId === target && d.verdict === "valid"), "a derivation of the target that validate accepted");
+    assert.equal(statusOf(events, target)[0], "computed");
+    for (const c of lean.calls.filter((c) => c.code.includes("aux_double"))) assert.ok(c.code.includes("def aux_double"), c.code);
+  });
+
+  it("a DEFS region the screen refuses makes the draft not healthy before Lean sees it", { timeout: 60000 }, async () => {
+    for (const defs of ["axiom aux_cheat : False", "instance : Add ℕ := ⟨Nat.mul⟩", "def aux_double : ℕ → ℕ := sorry", "notation \"double\" => (2 : ℕ)"]) {
+      const { events, lean } = await runDefs([...informal, draftWith(defs, STEPS), answer(BP_AUX, BP_PROOF), check("exact bad"), say("Notes.")]);
+      const [draft] = nodes(events, "m12_sketch");
+      assert.equal(draft?.fromInformal, true);
+      assert.equal(draft?.healthy, false);
+      assert.match(String(draft?.problem), /the draft's DEFS region is refused/, defs);
+      assert.equal(lean.calls.some((c) => c.code.includes(defs.split("\n")[0] as string)), false, `Lean never saw ${defs}`);
+      // No claim carries it: the refused region reached no header, no hole and no file.
+      assert.equal(ofType(events, "claim.created").some((e) => String(e.data.header ?? "").includes(defs.split("\n")[0] as string)), false);
+    }
+  });
+
+  it("without localDefs the draft prompt and its answer are what they were", { timeout: 60000 }, async () => {
+    const prompts: string[] = [];
+    const { events } = await runDefs([...informal, ((c: Context) => { prompts.push(sessionPromptOf(c)); return draftOf(FOUR); }) as never, check("exact bad"), say("Notes.")], { localDefs: false });
+    assert.match(prompts[0] ?? "", /Draft prompt draft-1\. /);
+    assert.doesNotMatch(prompts[0] ?? "", /DEFS/);
+    assert.equal(nodes(events, "m12_sketch")[0]?.healthy, true);
+  });
+});

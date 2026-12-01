@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Submission, ValidationReport } from "@seshat/core";
 import { extractGoalMessages } from "../../core/test/fake-lean.ts";
-import { haveSteps, liftHaves, readSketch, restatedStep, sorrySteps } from "../src/index.ts";
+import { contextFor, defsProblems, haveSteps, liftHaves, readSketch, restatedStep, sorrySteps } from "../src/index.ts";
 
 /** A check of the simulated Lean: it prints what `extract_goal` prints, and calls an `apply ... <;> assumption` an error when `applyFails` is set. */
 function checker(options: { applyFails?: boolean; probeError?: string; hide?: boolean; timeoutTogether?: boolean } = {}) {
@@ -141,4 +141,57 @@ test("restatedStep: a first step left to sorry whose type is the target's conclu
   // A step that proves it (no sorry) is no hole, and a different statement is a step.
   assert.equal(restatedStep("have h_2 : ∃ q r : Polynomial ℝ, p = q ^ 2 + r ^ 2 := by exact foo\nexact h_2", target), undefined);
   assert.equal(restatedStep("have h_1 : p.degree ≥ 0 := by sorry\nexact bar", target), undefined);
+});
+
+const TARGET = "(n : ℕ) : n + 0 = n";
+const DEFS = "def aux_double (n : ℕ) : ℕ := n + n\n\n@[simp] lemma aux_double_zero : aux_double 0 = 0 := by\n  sorry\n\nlemma aux_double_eq (n : ℕ) : aux_double n = 2 * n := by\n  unfold aux_double; omega";
+
+test("a DEFS region heads the AUX region: each hole that names a definition carries it, and a lemma left to sorry is a hole the steps naming its definition use (VL5a)", async () => {
+  assert.deepEqual(defsProblems(DEFS, TARGET), []);
+  const proof = "-- step 1: plain\nhave h_1 : 0 + n = n := by sorry\n-- step 2: double\nhave h_2 : aux_double n = n + n := by sorry\nexact h_1";
+  const lift = await liftHaves({ check: checker().check }, { aux: DEFS, proof });
+  assert.ok(!("reason" in lift), "reason" in lift ? lift.reason : "");
+  assert.ok(lift.aux.startsWith(DEFS), "the definitions come first, as written");
+  assert.match(lift.aux, /-- uses: aux_double_zero\n-- step 2: double\nlemma aux_h_2 \(n : ℕ\) \(h_1 : 0 \+ n = n\) : aux_double n = n \+ n := by/);
+  assert.match(lift.aux, /\n\n-- step 1: plain\nlemma aux_h_1 /, "a step that names no definition uses no DEFS lemma");
+  const reading = readSketch({ aux: lift.aux, proof: lift.proof }, { blueprint: true, target: TARGET });
+  assert.equal(reading.problem, undefined);
+  assert.deepEqual(reading.holes.map((h) => [h.name, h.uses]), [["aux_double_zero", []], ["aux_h_1", []], ["aux_h_2", ["aux_double_zero"]]]);
+  // The definition and the proved lemma are the blueprint's context: a hole that names the definition gets it in its header, one that names none gets nothing.
+  assert.deepEqual(contextFor(reading.others, [reading.holes[2]?.statement ?? ""]), [reading.others[0]]);
+  assert.match(reading.others[0] ?? "", /^def aux_double/);
+  assert.deepEqual(contextFor(reading.others, [reading.holes[1]?.statement ?? ""]), []);
+});
+
+test("the DEFS screen refuses what could make a false target look proved, before Lean sees it (VL5a)", () => {
+  const refused: Array<[string, RegExp, string?]> = [
+    ["axiom aux_cheat : False", /axiom/],
+    ["opaque aux_f : ℕ", /only theorem, lemma, def and abbrev/],
+    ["structure aux_S where\n  x : ℕ", /found 'structure'/],
+    ["instance : Add ℕ := ⟨Nat.mul⟩", /found 'instance'/],
+    ["@[instance] def aux_inst : Add ℕ := ⟨Nat.mul⟩", /attribute 'instance'/],
+    ["@[implemented_by aux_g] def aux_f (n : ℕ) : ℕ := n", /implemented_by/],
+    ["@[extern \"c_f\"] def aux_f (n : ℕ) : ℕ := n", /extern|string/],
+    ["lemma aux_t : (2 : ℕ) + 2 = 4 := by native_decide", /native_decide/],
+    ["notation \"twice\" => (2 : ℕ)", /notation/],
+    ["local notation:65 a \" + \" b => a * b", /notation/],
+    ["macro \"cheat\" : tactic => `(tactic| sorry)", /macro/],
+    ["attribute [simp] Nat.add_comm", /found 'attribute'/],
+    ["def double (n : ℕ) : ℕ := n + n", /must start with 'aux_'/],
+    ["def aux_f : ℕ → ℕ := sorry", /aux_f is left to sorry/],
+    ["def aux_f (n : ℕ) : ℕ := aux_f (n + 1)\n  decreasing_by sorry", /aux_f is left to sorry/],
+    ["unsafe def aux_f (n : ℕ) : ℕ := n", /unsafe/],
+    ["partial def aux_f (n : ℕ) : ℕ := aux_f n", /partial/],
+    ["def aux_f (n : ℕ) : ℕ := n\n#eval aux_f 1", /#eval/],
+    // The signed statement names a name the region would declare: the target would depend on a draft definition.
+    ["def aux_val (n : ℕ) : ℕ := n", /statement names aux_val/, "(n : ℕ) : aux_val n = n"],
+    ["set_option maxRecDepth 100 in def aux_val (n : ℕ) : ℕ := n", /statement names aux_val/, "(n : ℕ) : aux_val n = n"],
+  ];
+  for (const [defs, why, target] of refused) {
+    const problems = defsProblems(defs, target ?? TARGET);
+    assert.ok(problems.some((p) => why.test(p)), `${defs}: ${problems.join("; ") || "passed"}`);
+  }
+  // A lemma left to sorry is a hole, scoped options and opens are fine, and an empty region passes.
+  assert.deepEqual(defsProblems("open Nat in def aux_f (n : ℕ) : ℕ := n !\n\n@[simp] lemma aux_f_zero : aux_f 0 = 1 := by\n  sorry", TARGET), []);
+  assert.deepEqual(defsProblems("  \n", TARGET), []);
 });

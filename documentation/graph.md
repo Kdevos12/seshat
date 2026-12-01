@@ -190,7 +190,13 @@ the step is:
 | `refuted_by/counterexample` | `exact L X` |
 
 It fails, with the reason, when a premise has no proof on record, an edge lost its link proof, or
-the claims do not share a header (their statements would not mean the same in one file). A proof
+the claims do not share a header (their statements would not mean the same in one file). With
+`RealizeOptions.contextHeaders` (line M12 sets it under its option `localDefs`, plan change VL5a), a
+claim's header may also be the root claim's header with context commands under it (a blueprint's
+definitions, which a hole carries in its header): those commands go at the head of the composed AUX
+region, once each, in the order met, and a header that does not extend the root's is still refused;
+the link lemma of an edge is then also found by the validation that checked it, whatever header it
+was stated under. Without the option headers must be equal, as before. A proof
 that the certifier refused is not on record for this purpose: the claim stays `computed` after a
 refusal, so the graph still counts it as a candidate premise, but a proof composed from a file the
 kernel refused would be refused too, and the derivation is skipped (a later proof of the premise

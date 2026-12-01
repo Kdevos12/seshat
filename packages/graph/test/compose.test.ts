@@ -119,6 +119,17 @@ describe("composed proofs", () => {
     const tree = engine.explain(P("B")) as NonNullable<ReturnType<Engine["explain"]>>;
     const headers = await composeProof(tree, source(edges), (id) => (id === "A" ? "import Mathlib" : "import Mathlib\nopen Nat"));
     assert.deepEqual(headers, { ok: false, reason: "the claims do not share a header" });
+    // With context headers (VL5a), a header that extends the root's puts its commands at the head of the composed AUX, once; one that does not is still refused.
+    const root = "import Mathlib";
+    const withDef = `${root}\n\ndef aux_f (n : ℕ) : ℕ := n\n`;
+    const extended = await composeProof(tree, source(edges), (id) => (id === "B" ? root : withDef), { contextHeaders: true });
+    assert.ok(extended.ok, extended.ok ? "" : extended.reason);
+    assert.match(extended.submission.aux, /^def aux_f \(n : ℕ\) : ℕ := n\n\ntheorem aux_m2_p1 /);
+    assert.equal(extended.submission.aux.split("def aux_f").length - 1, 1);
+    const plain = await composeProof(tree, source(edges), (id) => (id === "B" ? root : withDef));
+    assert.deepEqual(plain, { ok: false, reason: "the claims do not share a header" }, "without the option, as before");
+    const foreign = await composeProof(tree, source(edges), (id) => (id === "B" ? root : "import Other\n\ndef aux_f (n : ℕ) : ℕ := n"), { contextHeaders: true });
+    assert.deepEqual(foreign, { ok: false, reason: "the claims do not share a header" });
     // Whitespace is not a difference.
     assert.ok((await composeProof(tree, source(edges), (id) => (id === "A" ? "import   Mathlib" : "import Mathlib"))).ok);
     // A fact with a proof of its own has nothing to compose.

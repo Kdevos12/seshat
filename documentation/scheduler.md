@@ -322,6 +322,46 @@ suspects is redrafted before the older sibling's session, both pre-flights comin
 the older sibling's session comes first and the pre-flight of the suspect hole when its task starts; a session's unproved `statement_wrong` ends the
 hole's task, and its redraft comes before a second paid session. `external-agent.test.ts` checks that a suspect hole is still not handed over.
 
+## A local theory: the draft's definitions (plan change VL5a)
+
+Plan Task 74, Ruling 46. M12's option `localDefs` (default false; `longProof` sets it where M12 has `blueprints`, a value the person gave staying).
+The draft from the informal proof, and a hole's local redraft (DP7), may declare **definitions** before their `have` steps:
+
+- **The prompt.** `draftPrompt` with `defs` (version `draft-2`; `draft-1` without the option, unchanged) tells the planner of a DEFS region
+  (`DEFS_FORMAT`): `def` and `abbrev` named `aux_...`, each complete, and lemmas about them, each proved or left to `sorry`; nothing else. The answer is
+  JSON `{defs, proof}`; `defs` is asked for, never required (the schema has it only with the option), and an empty one is a draft without definitions.
+- **The screen, before Lean.** `defsProblems` in `lift.ts` refuses the whole region, and the draft is recorded not healthy with the reason and no Lean
+  check, for anything the validator's structural screen of an AUX region refuses (`structuralCheck` with `SKETCH_POLICY`: only `def`, `abbrev`,
+  `theorem`, `lemma`, names starting `aux_`, attributes `simp`, `reducible`, `irreducible`; no `axiom`, `opaque`, `instance`, `class`, `structure`,
+  `attribute`, `notation`, `macro`, `syntax`, `implemented_by`, `extern`, `native_decide`, `unsafe`, `partial`, string literal, `#` command), for a
+  `def` or `abbrev` whose text holds `sorry` or `admit` (an unknown constant, about which anything can be stated), and for a declared name that the
+  signed target statement names. The signed statement is outside the regions and is compared by its elaborated type at every validation and by the
+  certifier, so a definition cannot change it; the screen keeps a definition from even shadowing one of its names. `structure` is not an AUX command
+  of the validator, and widening the validator is left to a reviewed change.
+- **The lift.** The region is the head of the AUX region (`liftHaves` keeps the AUX it is given first). The extracted step lemmas follow it; a step
+  whose statement names a definition that a DEFS lemma left to `sorry` also names gets `-- uses: <that lemma>` above its `-- step k:` line. Read as a
+  blueprint, a DEFS lemma left to `sorry` is a hole like a step (open until Lean proves it), and the definitions and proved lemmas are the blueprint's
+  context (`others`), which `contextFor` (task 51) puts in the header of each hole that names them, transitively.
+- **The link lemma and the composition.** With the option, the decomposition's link lemma is stated under the problem's header with the context of
+  all its holes (its proof's AUX leaves those commands out), and `propagate` composes with `contextHeaders` ([graph.md](graph.md)): the definitions
+  go at the head of the composed AUX, and a command that restates a locked one is left out of the file (`withoutLocked`).
+- **Frozen once checked (LP3).** With `freeze`, before each outer session the definitions and proved lemmas of the problem's own kept draft (healthy,
+  registered: Lean checked it) are locked into the problem's file (`freezeDefs`, through `ProblemContext.lock`, screened and checked like any frozen
+  link), ahead of the proved holes that name them, and recorded in the session's `accepted_lemmas` node. A redraft's definitions stay in its hole's
+  header.
+
+Nothing here sets a status: a definition is text in a file Lean checks, a hole stated with one is `open` until `validate` accepts its proof, and the
+target is proved only by a validation of the signed statement and the certifier's replay. Without `localDefs` (and so without `longProof`, in `v1` and
+`v2`) the prompt, the schema, the lift, the link lemma and the composition are what they were.
+
+Not run against a real Lean or model. `lift.test.ts` checks the region's place, the `-- uses:` lines and the context of each hole, and twenty
+regions the screen refuses (an axiom, an opaque constant, a structure, an instance by command or attribute, `implemented_by`, `extern`,
+`native_decide`, notations, a macro, an `attribute` command, a name without `aux_`, a definition in `sorry` or with `decreasing_by sorry`, `unsafe`,
+`partial`, `#eval`, and a name of the signed statement). `long-proof.test.ts` runs a draft with a `def` through the simulated Lean, which refuses a
+file that names the definition without it: the holes that name it carry it, every file Lean saw that names it has it, it is locked into the file,
+the holes proved in their sessions compose into the target through `validate`; a refused region gets no Lean check; without the option the prompt
+is `draft-1`. `compose.test.ts` checks the composition with context headers.
+
 ## An external coding agent at the maximum depth (plan change EA3)
 
 Plan Task 82, Ruling 48. Off by default, in no defaults set and no arm. With `RunConfig.externalAgent` (the agent's settings as in
@@ -389,6 +429,7 @@ setup; and with the setting present but nothing handed over the requests and the
 | `fromInformal` | false | the first blueprint is a `have` sketch drafted from the accepted informal proof and lifted by Lean (blueprints only; LP2, DP1; `longProof` sets it) |
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
 | `suspectFirst` | false | a hole with a `suspect_false` node is priced low to disprove, the ready holes' pre-flights run before the choice, and a suspect hole gets its local redraft before any further paid session (blueprints only; VL4; `longProof` sets it) |
+| `localDefs` | false | the draft (and a hole's redraft) may declare definitions in a DEFS region, screened before Lean; each hole naming one carries it; with `freeze` the draft's are locked once checked (`fromInformal` or `redraftDepth`; VL5a; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 
 What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),

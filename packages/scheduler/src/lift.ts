@@ -1,4 +1,4 @@
-import { collapseWhitespace, maskCommentsAndStrings, splitStatement, type Submission, type ValidationReport } from "@seshat/core";
+import { collapseWhitespace, hasHoles, maskCommentsAndStrings, prepareSketch, readDeclarationHead, SKETCH_POLICY, splitCommands, splitStatement, structuralCheck, type Submission, type ValidationReport } from "@seshat/core";
 import { parseSignature } from "@seshat/graph";
 
 /**
@@ -96,6 +96,61 @@ export function restatedStep(proof: string, target: string): string | undefined 
   const first = haveSteps(proof)[0];
   if (first === undefined || !sorrySteps(proof).some((step) => step.start === first.start)) return undefined;
   return collapseWhitespace(proof.slice(first.typeFrom, first.typeTo)).trim() === want ? first.name : undefined;
+}
+
+/**
+ * A draft's DEFS region (plan change VL5a): the definitions the steps state themselves with, written before them and kept as the head of the AUX region, the
+ * blueprint's context (`readSketch`'s `others`, which `contextFor` gives each hole that names one). A definition can change what a statement means, so the
+ * region is screened before Lean sees it, and refused whole for any of these:
+ * - the validator's structural screen of an AUX region (`structuralCheck` with `SKETCH_POLICY`): only `def`, `abbrev`, `theorem` and `lemma`, every name
+ *   starting with `aux_` (so none shadows a name of the signed statement or of Mathlib), the attributes `simp`, `reducible` and `irreducible` only (no
+ *   `instance`, `class`, `macro`, `implemented_by`, `extern`), and none of its forbidden tokens (`axiom`, `opaque` is no allowed command, `native_decide`,
+ *   `notation`, `macro`, `syntax`, `unsafe`, `partial`, string literals); `structure` is not an AUX command of the validator, so it is refused too;
+ * - a `def` or `abbrev` whose text holds `sorry` or `admit` (a definition in `sorry` is an unknown constant: anything stated about it says nothing);
+ *   a lemma may be left to `sorry`, and is then a hole like a step;
+ * - a name it declares that the signed target statement names: the target must stay exactly as signed and depend on no draft definition.
+ * Lean and the certifier still decide: the target's elaborated type is compared with the reference's, and its axioms are read, at every validation.
+ * Returns the reasons, empty when the region passes (an empty region passes).
+ */
+export function defsProblems(defs: string, target: string): string[] {
+  if (defs.trim() === "") return [];
+  const reasons = structuralCheck({ aux: defs, proof: "trivial" }, SKETCH_POLICY).map((r) => r.replace(/^aux: /, ""));
+  const declared: string[] = [];
+  for (const command of splitCommands(defs)) {
+    if (command.kind !== "code") continue;
+    const text = command.text.trimEnd().replace(/^\s*(?:(?:open\s[^\n]*?\sin|set_option\s+\S+\s+\S+\s+in)\s+)+/u, "");
+    const head = readDeclarationHead(text);
+    if (head === undefined || head.name === "") continue;
+    declared.push(head.name);
+    if ((head.keyword === "def" || head.keyword === "abbrev") && hasHoles({ aux: text, proof: "" })) reasons.push(`the definition ${head.name} is left to sorry: a definition must be complete (only a lemma may be a hole)`);
+  }
+  const masked = maskCommentsAndStrings(target);
+  for (const name of declared) {
+    if (new RegExp(`(?<![\\p{L}\\p{N}_'.!?])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_'!?])`, "u").test(masked)) reasons.push(`the theorem's statement names ${name}, which the DEFS region declares: the signed statement may not depend on a draft definition`);
+  }
+  return reasons;
+}
+
+/** The DEFS region's definitions (their names) and its lemmas left to `sorry` (holes, with their statements), as `liftHaves` reads them for `-- uses:`. */
+function defsOf(aux: string): { names: string[]; holes: Array<{ name: string; statement: string }> } {
+  const names: string[] = [];
+  const holes: Array<{ name: string; statement: string }> = [];
+  for (const command of splitCommands(aux)) {
+    if (command.kind !== "code") continue;
+    const text = command.text.trimEnd();
+    const head = readDeclarationHead(text.replace(/^\s*(?:(?:open\s[^\n]*?\sin|set_option\s+\S+\s+\S+\s+in)\s+)+/u, ""));
+    if (head === undefined || head.name === "") continue;
+    if (head.keyword === "def" || head.keyword === "abbrev") names.push(head.name);
+    else if ((head.keyword === "lemma" || head.keyword === "theorem") && head.name.startsWith("aux_")) {
+      try {
+        const sketch = prepareSketch(text, head.name);
+        if (sketch.originalProof.trim() === "sorry") holes.push({ name: head.name, statement: sketch.statement });
+      } catch {
+        // Not in signature form: `readSketch` says so for the whole blueprint.
+      }
+    }
+  }
+  return { names, holes };
 }
 
 /** What `liftHaves` is given: a Lean check of a file with holes, and, when the run has it, the classical battery on a checked file's `sorry` (`closeSorries` of the orchestrator). */
@@ -226,7 +281,14 @@ export async function liftHaves(deps: LiftDeps, input: LiftInput): Promise<Lift>
     used.add(name);
     lemmas.push({ name, signature, step });
   }
-  const aux = [sub.aux.replace(/\s+$/, ""), ...lemmas.map((l) => `${commentAbove(sub.proof, l.step)}lemma ${l.name} ${l.signature} := by\n  sorry`)].filter((t) => t !== "").join("\n\n");
+  // A lemma of the DEFS region left to `sorry` is a hole (VL5a): a step whose statement names a definition that lemma's statement names declares it may use it.
+  const defs = defsOf(sub.aux);
+  const usesOf = (signature: string): string => {
+    const shared = wordsOf(signature);
+    const used = defs.holes.filter((h) => [...wordsOf(h.statement)].some((w) => defs.names.includes(w) && shared.has(w))).map((h) => h.name);
+    return used.length === 0 ? "" : `-- uses: ${used.join(", ")}\n`;
+  };
+  const aux = [sub.aux.replace(/\s+$/, ""), ...lemmas.map((l) => `${usesOf(l.signature)}${commentAbove(sub.proof, l.step)}lemma ${l.name} ${l.signature} := by\n  sorry`)].filter((t) => t !== "").join("\n\n");
   const lifted = lemmas.map((l) => l.name);
   const rewrite = (body: (l: (typeof lemmas)[number]) => string): Submission => ({ aux, proof: replaceBodies(sub.proof, lemmas.map((l) => ({ step: l.step, body: body(l) }))) });
 

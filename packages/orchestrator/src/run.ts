@@ -720,7 +720,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
   }
   if (problems.length > 0) throw new RunSetupError(`invalid run configuration: ${problems.join("; ")}`);
   // `longProof` turns on M12's draft from the informal proof (plan changes LP2, DP1, DP3), its frozen links (LP3), its local redraft of a hole that ended too hard
-  // (DP7, to `depth`), its order of a hole suspected false (VL4, `suspectFirst`) and, with `holeProgress`, the continuation of a hole while Lean shows progress (VL3)
+  // (DP7, to `depth`), its order of a hole suspected false (VL4, `suspectFirst`), the draft's definitions (VL5a, `localDefs`) and, with `holeProgress`, the continuation of a hole while Lean shows progress (VL3)
   // where M12 has blueprints, and M3's candidates from them (DP5);
   // a value the person gave for those options stays.
   const lp = config.longProof;
@@ -735,6 +735,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             ...(lp.holeProgress === true ? { holeProgress: true } : {}),
             // A hole suspected false is priced low, pre-flighted before the choice and redrafted first (VL4).
             suspectFirst: true,
+            // The draft may declare definitions, screened before Lean sees them, which the holes carry and the frozen links lock (VL5a).
+            localDefs: true,
             ...config.lineOptions.M12,
           },
           // M3 reads its candidates from the lemmas M12 locks, failed attempts included (DP5).

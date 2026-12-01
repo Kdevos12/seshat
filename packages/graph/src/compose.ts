@@ -23,7 +23,7 @@ export interface ProofSource {
  * stated under the header of its edge's `from` claim, and an identity that reads the header gives
  * the same text another id under another header.
  */
-export function memorySource(memory: MemoryStore, headerOf?: (claimId: string) => string | undefined): ProofSource {
+export function memorySource(memory: MemoryStore, headerOf?: (claimId: string) => string | undefined, options: ComposeOptions = {}): ProofSource {
   const submissionOf = (hash: string): Submission | undefined => {
     try {
       const text = memory.blobs.get(hash);
@@ -68,9 +68,32 @@ export function memorySource(memory: MemoryStore, headerOf?: (claimId: string) =
         const submission = validation === undefined ? undefined : submissionOf(validation.submissionHash);
         if (submission !== undefined) return { statement: edge.link.statement, submission, to: edge.to };
       }
+      // With context headers the link lemma may be stated under its edge's header with the blueprint's context under it: found by the validation that checked it.
+      if (options.contextHeaders === true) {
+        for (const lemma of memory.claims({ kind: "formal" })) {
+          if (lemma.statement !== edge.link.statement) continue;
+          const validation = memory.validations(lemma.claimId).find((v) => v.validationId === edge.validationId);
+          const submission = validation === undefined ? undefined : submissionOf(validation.submissionHash);
+          if (submission !== undefined) return { statement: edge.link.statement, submission, to: edge.to };
+        }
+      }
       return undefined;
     },
   };
+}
+
+/** How a composition reads headers (`RealizeOptions.contextHeaders`). */
+export interface ComposeOptions {
+  /** A claim's header may be the root claim's header with context commands under it: they go, once each and in order, at the head of the composed AUX region. */
+  contextHeaders?: boolean;
+}
+
+/** The context commands a header adds under the base header (the commands after it), or undefined when the header does not extend the base. */
+function contextUnder(base: string, header: string): string[] | undefined {
+  const root = base.replace(/\s+$/, "");
+  if (collapseWhitespace(header) === collapseWhitespace(base)) return [];
+  if (!header.startsWith(root)) return undefined;
+  return splitCommands(header.slice(root.length)).filter((c) => c.kind === "code").map((c) => c.text.trim()).filter((t) => t !== "");
 }
 
 export type Composition =
@@ -89,12 +112,13 @@ class ComposeError extends Error {}
  * It fails, with the reason, when a premise has no proof on record, an edge lost its link proof, or
  * the claims do not share a header (their statements would not be read in the same context).
  */
-export async function composeProof(tree: Explanation, source: ProofSource, headerOf: (claimId: string) => string | undefined): Promise<Composition> {
+export async function composeProof(tree: Explanation, source: ProofSource, headerOf: (claimId: string) => string | undefined, options: ComposeOptions = {}): Promise<Composition> {
   if (tree.base) return { ok: false, reason: "the fact has a proof of its own" };
   const pieces: string[] = [];
   const named = new Map<string, string>();
   const links = new Map<string, string>();
   const headers = new Set<string>();
+  const raw = new Set<string>();
   const counters = { p: 0, r: 0, l: 0, d: 0 };
   const fresh = (kind: keyof typeof counters) => `aux_m2_${kind}${++counters[kind]}`;
 
@@ -102,6 +126,7 @@ export async function composeProof(tree: Explanation, source: ProofSource, heade
     const statement = source.statementOf(claimId);
     if (statement === undefined) throw new ComposeError(`claim ${claimId} has no Lean statement`);
     headers.add(collapseWhitespace(headerOf(claimId) ?? ""));
+    raw.add(headerOf(claimId) ?? "");
     return statement;
   };
   /** The statement of the theorem that proves a fact: the claim's, or its negation as one proposition. */
@@ -152,6 +177,17 @@ export async function composeProof(tree: Explanation, source: ProofSource, heade
 
   try {
     const proof = await derive(tree);
+    if (options.contextHeaders === true) {
+      // Every header extends the root's: the context commands they add come first, once each, in the order met.
+      const base = headerOf(tree.fact.claim) ?? "";
+      const context: string[] = [];
+      for (const header of raw) {
+        const under = contextUnder(base, header);
+        if (under === undefined) return { ok: false, reason: "the claims do not share a header" };
+        for (const command of under) if (!context.some((c) => collapseWhitespace(c) === collapseWhitespace(command))) context.push(command);
+      }
+      return { ok: true, negation: tree.fact.goal === "refuted", submission: { aux: [...context, ...pieces].join("\n\n"), proof }, pieces: pieces.length };
+    }
     if (headers.size > 1) return { ok: false, reason: "the claims do not share a header" };
     return { ok: true, negation: tree.fact.goal === "refuted", submission: { aux: pieces.join("\n\n"), proof }, pieces: pieces.length };
   } catch (error) {

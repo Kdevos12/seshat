@@ -15,7 +15,7 @@ import { type BaseDepths, BLUEPRINT_FORMAT, blueprintNotice, contextFor, depende
 import { leafPrice, priceBook, taskWeight } from "./pricing.ts";
 import { ProofNumbers, type PnClaim, type PnGroup } from "./proofnumbers.ts";
 import { cutFailures } from "./repair.ts";
-import { haveSteps, liftHaves, type Lift, restatedStep } from "./lift.ts";
+import { defsProblems, haveSteps, liftHaves, type Lift, restatedStep } from "./lift.ts";
 import { draftPrompt, holeStepSection, PLANNER_CALL_SHARE, PLANNER_ERRORS, PLANNER_ERROR_CHARS, plannerPrompt, type PlannerHole, SITE_PLANNER } from "./refine.ts";
 import {
   asRecord, isRefinement, PREFLIGHT_KIND, type PreflightRecord, REFINE_STOP_KIND, type RefineStopRecord, SESSION_KIND, type SessionRecord, SKETCH_KIND, type SketchRecord, SUBSUMPTION_KIND, type SubsumptionRecord,
@@ -83,6 +83,12 @@ export const M12_OPTIONS = {
    * sets no status. `RunConfig.longProof` sets it.
    */
   suspectFirst: false,
+  /**
+   * A local theory (plan change VL5a, `fromInformal` or `redraftDepth` only): the draft may declare definitions in a DEFS region before its steps (`def`, `abbrev` and
+   * their lemmas, proved or left to `sorry`), screened before Lean sees them (`defsProblems`) and kept as the head of the AUX region, the blueprint's context that
+   * each hole naming one carries in its header; with `freeze`, the problem's own draft's checked definitions are locked into the file. `RunConfig.longProof` sets it.
+   */
+  localDefs: false,
   /** Frozen links (LP3, blueprints only): a hole that is proved, or an `aux_` lemma of the outer file that a check accepted, moves into a locked prefix of the problem's file, shown to the models by statement only. `RunConfig.longProof` sets it (its `freeze`, default true). */
   freeze: false,
   /** Seeds the scheduler's draws. Null: the run's seed. */
@@ -112,6 +118,7 @@ interface Settings {
   drafts: number;
   redraftDepth: number;
   suspectFirst: boolean;
+  localDefs: boolean;
   seed: string | number | null;
 }
 
@@ -145,6 +152,7 @@ function settings(options: Readonly<JsonObject>): Settings {
     drafts: num("drafts", 1),
     redraftDepth: num("redraftDepth", 0),
     suspectFirst: flag("suspectFirst"),
+    localDefs: flag("localDefs"),
     seed: typeof seed === "number" || typeof seed === "string" ? seed : null,
   };
 }
@@ -441,6 +449,8 @@ export function createM12Line(): Line {
   async function propagate(problem: ProblemContext, work: Work): Promise<void> {
     work.state.sync();
     await realize({
+      // A local theory (VL5a): a hole's header is the problem's with the definitions it names under it; a composed proof carries them at the head of its AUX.
+      ...(settings(problem.options).localDefs ? { contextHeaders: true } : {}),
       memory: problem.memory,
       state: work.state,
       validate: problem.validate,
@@ -546,9 +556,13 @@ export function createM12Line(): Line {
         if (link !== undefined) edge = problem.memory.addEdge({ kind: "decomposes_into", from: parentId, to: holes, link, note: `the sketch of ${record.attemptId}` });
       }
       if (edge !== undefined && edge.status !== "lean_checked") {
-        const proof = linkProof(submission, reading, parseSignature(parent.statement).binders);
+        // A local theory (VL5a): the link lemma names what the holes name, so it is stated under the header with the context of all of them, which its proof's AUX
+        // then leaves out (a definition stated twice is a Lean duplicate). Without `localDefs`, the problem's header, as before.
+        const linkContext = s.localDefs ? contextFor(reading.others, reading.holes.map((h) => h.statement)) : [];
+        const linkHeader = headerWithContext(header, linkContext);
+        const proof = linkProof(submission, linkContext.length === 0 ? reading : { ...reading, others: reading.others.filter((o) => !linkContext.includes(o)) }, parseSignature(parent.statement).binders);
         const check = await checkEdge(
-          { memory: problem.memory, validate: problem.validate, header, closers: [], propose: async () => [{ proof: proof.proof, aux: proof.aux }], log: problem.log },
+          { memory: problem.memory, validate: problem.validate, header: linkHeader, closers: [], propose: async () => [{ proof: proof.proof, aux: proof.aux }], log: problem.log },
           edge.edgeId,
         );
         problem.log(`sketch of ${record.attemptId}: the decomposition into ${names.join(", ")} is ${check.checked ? "checked" : `not checked (${check.reason})`}`);
@@ -753,17 +767,20 @@ export function createM12Line(): Line {
    * empty when not asked). `skip`: the gate refused; `stopped`: the problem ended; `failed`: the model call failed (not a bad answer); `flaw`: the answer was no blueprint.
    * `depth`: the call's DP7 depth (`LlmRequest.depth`), 1 or more for a hole's local redraft; absent for the problem's own.
    */
-  async function askPlanner(problem: ProblemContext, prompt: string, keys: readonly ("aux" | "proof")[], depth = 0): Promise<{ skip: string } | { stopped: true } | { failed: string } | { flaw: string } | { written: { aux: string; proof: string } }> {
+  async function askPlanner(problem: ProblemContext, prompt: string, keys: readonly ("aux" | "proof" | "defs")[], depth = 0): Promise<{ skip: string } | { stopped: true } | { failed: string } | { flaw: string } | { written: { aux: string; proof: string; defs?: string } }> {
     if (problem.budget.ask !== undefined) {
       const answer = await problem.budget.ask({ site: "task", estimateUsd: priceBook(sessionRecords(problem)).sessionUsd * PLANNER_CALL_SHARE });
       if (answer.action === "skip") return { skip: answer.reason };
     }
     try {
-      const answer = await completeJson<{ aux?: unknown; proof?: unknown }>(problem.llm, {
+      // A draft's DEFS region (VL5a) is asked for, never required: an answer without one is a draft without definitions.
+      const asksDefs = keys.includes("defs");
+      const answer = await completeJson<{ aux?: unknown; proof?: unknown; defs?: unknown }>(problem.llm, {
         prompt, site: SITE_PLANNER, reuse: true, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}),
-        schema: { type: "object", properties: { aux: { type: "string" }, proof: { type: "string" } }, required: [...keys] },
+        schema: { type: "object", properties: { aux: { type: "string" }, proof: { type: "string" }, ...(asksDefs ? { defs: { type: "string" } } : {}) }, required: keys.filter((k) => k !== "defs") },
       });
-      if (typeof answer.value.proof === "string" && (!keys.includes("aux") || typeof answer.value.aux === "string")) return { written: { aux: keys.includes("aux") ? (answer.value.aux as string) : "", proof: tacticsOf(answer.value.proof) } };
+      const defs = asksDefs && typeof answer.value.defs === "string" && answer.value.defs.trim() !== "" ? { defs: answer.value.defs } : {};
+      if (typeof answer.value.proof === "string" && (!keys.includes("aux") || typeof answer.value.aux === "string")) return { written: { aux: keys.includes("aux") ? (answer.value.aux as string) : "", proof: tacticsOf(answer.value.proof), ...defs } };
       return { flaw: `the planner's answer has no ${keys.includes("aux") ? "AUX and PROOF regions" : "PROOF region"}` };
     } catch (error) {
       if (isInterrupted(error)) throw error;
@@ -790,23 +807,27 @@ export function createM12Line(): Line {
    * drafts are ranked first, DP3). With `claimId`, a hole's local redraft (DP7): everything is done on that claim's own file, `target` is its statement, and
    * the record has `redraftOf`.
    */
-  async function makeDraft(problem: ProblemContext, s: Settings, attemptId: string, proof: string, target: string, claimId?: string): Promise<Draft> {
+  async function makeDraft(problem: ProblemContext, s: Settings, attemptId: string, proof: string, target: string, claimId?: string, defs = ""): Promise<Draft> {
     const on = claimId === undefined ? undefined : { claimId };
     const sketch = problem.checkSketch as NonNullable<ProblemContext["checkSketch"]>;
     const check = on === undefined ? sketch : (submission: Parameters<typeof sketch>[0]) => sketch(submission, on);
     const closeSorries = problem.closeSorries;
     const battery = closeSorries === undefined || on === undefined ? closeSorries : (submission: Parameters<typeof closeSorries>[0], report: Parameters<typeof closeSorries>[1]) => closeSorries(submission, report, on);
-    const written = { aux: "", proof };
+    // The DEFS region (VL5a) is the head of the AUX region: the lifted lemmas follow it.
+    const written = { aux: defs.trim() === "" ? "" : defs.trim(), proof };
     const extra: Partial<SketchRecord> = { planner: true, fromInformal: true, ...(claimId !== undefined ? { redraftOf: claimId } : {}) };
     const steps = haveSteps(proof).length;
     const refused = (why: string, report?: Parameters<typeof sketchRecordOf>[5]): Draft => ({
       record: sketchRecordOf(problem, s, attemptId, written, { holes: [], others: [], problem: why }, report, extra), holes: Number.MAX_SAFE_INTEGER, steps,
     });
+    // A definition can change what a statement means: the region is screened before Lean sees it, and a draft whose region is refused is refused whole.
+    const unsafe = defsProblems(written.aux, target);
+    if (unsafe.length > 0) return refused(`the draft's DEFS region is refused: ${unsafe.join("; ")}`);
     const first = await check(written);
     if (first.leanStatus === undefined || first.messages.some((m) => m.severity === "error")) return refused("the draft proof has errors Lean reports", first);
     const again = restatedStep(proof, target);
     if (again !== undefined) return refused(`the draft leaves the theorem itself as its step ${again}: it is no step toward it`, first);
-    let lift: Lift = { aux: "", proof, closed: 0, lifted: [] };
+    let lift: Lift = { aux: written.aux, proof, closed: 0, lifted: [] };
     if (first.holes) {
       lift = await liftHaves({ check, ...(battery !== undefined ? { battery } : {}) }, { ...written, report: first });
       if ("reason" in lift) return refused(`the draft's steps were not lifted: ${lift.reason}`, first);
@@ -855,10 +876,10 @@ export function createM12Line(): Line {
     let stopped: string | undefined;
     let skipped = false;
     for (let k = 1; k <= s.drafts && stopped === undefined; k++) {
-      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}) }), ["proof"], depth);
+      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}), ...(s.localDefs ? { defs: true } : {}) }), s.localDefs ? ["proof", "defs"] : ["proof"], depth);
       // A hole's redraft is named by the hole's name and the end of its claim id: two holes of one name (in two blueprints) have two ids, the same on a resume.
       const attemptId = `${hole === undefined ? "planner_draft" : `${name}@${hole.slice(-6)}:draft`}${s.drafts > 1 ? `_${k}` : ""}`;
-      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole));
+      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole, answer.written.defs));
       else if ("skip" in answer) [stopped, skipped] = [`skipped by the budget gate: ${answer.skip}`, true];
       else if ("failed" in answer) stopped = clip(answer.failed, 160);
       else if ("stopped" in answer) return "none";
@@ -961,7 +982,7 @@ export function createM12Line(): Line {
    * first (`ProblemContext.lock`); a name already locked, or a text Lean does not accept there, is left in the AUX region as it was, and not tried again. The next
    * `accepted_lemmas` node of the problem records them (DP5), and `relock` makes the prefix again from it. Returns whether it was locked. Nothing here sets a status.
    */
-  async function freeze(problem: ProblemContext, work: Work, text: string, source: "hole" | "aux"): Promise<boolean> {
+  async function freeze(problem: ProblemContext, work: Work, text: string, source: "hole" | "aux" | "defs"): Promise<boolean> {
     const names = lockedNames(text);
     if (problem.lock === undefined || names.length === 0 || names.some((name) => work.frozen.has(name) || work.unfrozen.has(name))) return false;
     if (!(await problem.lock(text))) {
@@ -970,7 +991,7 @@ export function createM12Line(): Line {
       return false;
     }
     for (const name of names) work.frozen.add(name);
-    problem.log(`frozen links: ${names.join(", ")} (${source === "hole" ? "a proved hole" : "closed in the outer file"}) are locked into the file`);
+    problem.log(`frozen links: ${names.join(", ")} (${source === "hole" ? "a proved hole" : source === "defs" ? "the draft's definitions" : "closed in the outer file"}) are locked into the file`);
     return true;
   }
 
@@ -997,9 +1018,24 @@ export function createM12Line(): Line {
     for (const l of held) work.frozen.add(l.name);
   }
 
+  /**
+   * A local theory (VL5a): the definitions of the problem's own draft, and its lemmas that are proved, once Lean checked the draft (a healthy, registered record), move
+   * into the locked prefix before the holes that name them, so that a proved hole stated with a definition can be locked after it. A lemma left to `sorry` is a hole and
+   * stays in AUX. Locked once, in the order written; `lock` screens and checks them like any frozen link.
+   */
+  async function freezeDefs(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
+    if (!s.localDefs) return;
+    const draft = ownSketchRecords(problem).filter(({ record }) => record.fromInformal === true && record.redraftOf === undefined && record.discarded !== true && record.healthy && record.registered).at(-1)?.record;
+    const stored = draft === undefined ? undefined : problem.memory.blobs.get(draft.submission);
+    if (stored === undefined) return;
+    const theory = readSketch(JSON.parse(stored) as { aux: string; proof: string }).others.filter((text) => !hasHole(text) && readDeclarationHead(text.replace(/^\s*open\s+[^\n]*?\s+in\s+/u, ""))?.name);
+    if (theory.length > 0) await freeze(problem, work, theory.join("\n\n"), "defs");
+  }
+
   /** The proved holes of the current blueprint move into the locked prefix: `lemma name statement := by proof`, with the helper lemmas its proof carries. */
   async function freezeProved(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
     if (!s.freeze || !s.blueprints) return;
+    await freezeDefs(problem, work, s);
     const current = ownSketchRecords(problem).filter(({ record }) => record.blueprint === true && record.healthy && record.registered).at(-1)?.record;
     if (current === undefined) return;
     const source = memorySource(problem.memory, () => work.header);
