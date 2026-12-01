@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { externalAgentChoices, readSettingsFile, RUN_PARAMETERS, setConfig, settingsFileKeys, solveDefaultsOf, solveSettings, studentLines } from "@seshat/orchestrator";
 import { started, type Started } from "./helpers.ts";
+import { fauxModels } from "../../orchestrator/test/m0-helpers.ts";
+import { plan } from "../src/commands.ts";
 
 const open: Started[] = [];
 async function server(): Promise<Started> {
@@ -183,5 +185,57 @@ describe("the external coding agent of the settings panel (plan change EA6)", ()
     const ok = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings: { ...around, externalAgent: { ...agent, transport: "acp", allowUnmetered: true } } });
     assert.equal(ok.status, 201, "allowed unmetered");
     assert.equal(inputs(s).length - before, 2, "the statement and the settings of the one accepted request only");
+  });
+});
+
+describe("the model pickers of roles (plan change MM2)", () => {
+  // Three roles, a deeper model and an escalation, with a sampling setting the pickers do not show.
+  const roles = {
+    planner: { model: "faux/planner", settings: { temperature: 0.2 }, deeper: { model: "faux/strong" } },
+    hole: { model: "faux/hole" },
+    verifier: { model: "faux/verifier" },
+    escalation: { model: "faux/strong", maxShare: 0.3 },
+  };
+  const withModels = async (): Promise<Started> => {
+    const s = await started({ models: fauxModels(3, ["planner", "hole", "verifier", "strong"]).models });
+    open.push(s);
+    return s;
+  };
+
+  it("offers the roles, the ones that take deeper, and the escalation's default share", async () => {
+    const s = await withModels();
+    const { roles: choices } = (await s.call("GET", "/api/parameters?command=solve")).json() as { roles: { roles: string[]; deeper: string[]; escalationShare: number } };
+    assert.deepEqual(choices, { roles: ["prover", "planner", "hole", "verifier", "consult"], deeper: ["planner", "hole"], escalationShare: 0.25 });
+  });
+
+  it("round-trips a settings file with three roles and an escalation: written as sent, read back by solve's reader", async () => {
+    const s = await withModels();
+    const r = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, model: "faux/prover", settings: { roles } });
+    assert.equal(r.status, 201, r.text);
+    const file = ((r.json().job.command as string[]).find((a) => a.startsWith("--settings=")) ?? "").slice("--settings=".length);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { roles });
+    assert.deepEqual(readSettingsFile(file, "solve").values.roles, roles);
+  });
+
+  it("refuses an unknown model with the command line's own check, naming the role, and starts and writes nothing", async () => {
+    const s = await withModels();
+    for (const [given, message] of [
+      [{ ...roles, hole: { model: "faux/nonesuch" } }, /roles\.hole\.model "faux\/nonesuch": unknown model nonesuch of faux/],
+      [{ ...roles, planner: { model: "faux/planner", deeper: { model: "faux/nonesuch" } } }, /roles\.planner\.deeper\.model "faux\/nonesuch"/],
+      [{ ...roles, escalation: { model: "elsewhere/x" } }, /roles\.escalation\.model "elsewhere\/x": unknown provider elsewhere/],
+      [{ escalation: { model: "faux/strong" } }, /goes with roles\.planner/],
+    ] as const) {
+      const r = await s.call("POST", "/api/jobs", { kind: "solve", statement: "x", mode: "prose", maxUsd: 1, settings: { roles: given } });
+      assert.equal(r.status, 400, JSON.stringify(given));
+      assert.match(r.json().error, message);
+    }
+    assert.equal(existsSync(join(s.runsDir, "_inputs")) ? readdirSync(join(s.runsDir, "_inputs")).length : 0, 0, "nothing written");
+    assert.equal((await s.call("GET", "/api/jobs")).json().jobs.length, 0, "nothing started");
+  });
+
+  it("gives the command the keys of the roles' providers too, and only those", () => {
+    const planned = plan("solve", { statement: "x", mode: "prose", maxUsd: 1, model: "acme/m", settings: { roles: { planner: { model: "faux/planner", deeper: { model: "other/deep" } }, hole: { model: "acme/m2" } } } }, { runsDir: "/nonexistent" });
+    assert.deepEqual(planned.keys, { mode: "provider", provider: "acme", also: ["faux", "other"] });
+    assert.deepEqual(plan("solve", { statement: "x", mode: "prose", maxUsd: 1, model: "acme/m" }, { runsDir: "/nonexistent" }).keys, { mode: "provider", provider: "acme" }, "no roles: as before");
   });
 });

@@ -405,7 +405,10 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
   // What the allowance buys (UX10), from the sessions of the runs beside this one; a model the library does not know gets no line.
   const estimate = typeof io.models.getModel !== "function" ? undefined : estimateFor({ maxUsd, model, getModel: (p, id) => io.models.getModel(p as never, id as never), prices, measured: measuredSessions(dirname(resolve(flags.out ?? join("runs", "run")))) });
   if (estimate !== undefined) io.out(estimateLine(estimate));
-  io.out(`Defaults: ${defaults}${defaults === DEFAULT_DEFAULTS ? "" : ` (the default is ${DEFAULT_DEFAULTS})`}${describeSet(defaults as DefaultsName, undefined, flags).length > 0 ? `: ${describeSet(defaults as DefaultsName, undefined, flags).join("; ")}` : ""}. Turn an addition off alone with --no-intake, --no-auto-tool, --no-lean-search or --no-tool lean.lsp.`);
+  // The consult tool and the roles as the run will have them: the flags', else the settings file's (the panel writes roles there, MM2).
+  const asked = { ...(settings.base.consult !== undefined ? { consult: settings.base.consult } : {}), ...(settings.base.roles !== undefined ? { roles: settings.base.roles } : {}) };
+  const said = describeSet(defaults as DefaultsName, undefined, asked);
+  io.out(`Defaults: ${defaults}${defaults === DEFAULT_DEFAULTS ? "" : ` (the default is ${DEFAULT_DEFAULTS})`}${said.length > 0 ? `: ${said.join("; ")}` : ""}. Turn an addition off alone with --no-intake, --no-auto-tool, --no-lean-search or --no-tool lean.lsp.`);
   if (file !== undefined) io.out(describeSettings(file, settings.fromFile, settings.overruled));
   const switches = effectiveSwitches(flags, defaults as DefaultsName);
   if ("conflict" in switches) {

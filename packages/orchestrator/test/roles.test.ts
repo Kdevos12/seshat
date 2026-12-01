@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { HarnessEvent } from "@seshat/core";
 import { createM12Line } from "@seshat/scheduler";
-import { buildReport, describeSet, RunSetupError, renderRunReport } from "../src/index.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { BARE_MACHINE } from "../../ui/test/helpers.ts";
+import { buildReport, describeSet, RunSetupError, renderRunReport, solveCommand } from "../src/index.ts";
 import { checkRoles, describeRoles, PlannerEscalation, RoleBook, roleWarnings } from "../src/roles.ts";
 import { BP_AUX, BP_PROOF, blueprintAnswer, HARD_AUX, LEFT_STUB } from "./blueprint-helpers.ts";
 import { liftAnswer } from "./lift-helpers.ts";
-import { call, check, DemoLean, demoRun, ofType, pricedRegistry, say } from "./m0-helpers.ts";
+import { call, check, DemoLean, demoRun, ofType, pricedRegistry, say, tempDir } from "./m0-helpers.ts";
 import { sessionPromptOf } from "./resume-helpers.ts";
 
 const PLANNER = "faux/planner";
@@ -184,11 +188,23 @@ describe("roles (CA15, CA23)", () => {
     assert.match(checkRoles({ planner: { settings: { thinking: "deep" as never } } }).join(";"), /thinking must be one of/);
     const roles = { planner: { model: PLANNER, settings: { temperature: 0.2 } }, escalation: { model: ADVISOR } };
     assert.equal(describeRoles(roles), "planner on faux/planner (temperature 0.2); escalation to faux/advisor");
-    assert.match(describeSet("v2", undefined, { roles }).join(";"), /roles \(asked for with --role\): planner on faux\/planner/);
+    assert.match(describeSet("v2", undefined, { roles }).join(";"), /roles \(asked for with --role or a settings file\): planner on faux\/planner/);
     for (const name of ["v1", "v2"] as const) assert.doesNotMatch(describeSet(name).join(";"), /roles/);
     const book = new RoleBook(roles, { model: "faux/prover", thinkingLevel: "medium" });
     assert.equal(book.use("hole").model, "faux/prover");
     assert.equal(book.use("planner").record?.temperature, 0.2);
+  });
+
+  it("are said in solve's defaults line when a settings file sets them, as the settings panel writes it (plan change MM2)", async () => {
+    const model = { provider: "acme", id: "mid", name: "mid", api: "openai-completions", baseUrl: "http://x", input: ["text"], reasoning: false, contextWindow: 128_000, maxTokens: 8000, cost: { input: 0.1, output: 0.5, cacheRead: 0, cacheWrite: 0 } } as Model<Api>;
+    const models = { getAvailable: async () => [model], getModel: (p: string, id: string) => (p === "acme" && id === "mid" ? model : undefined) } as unknown as Models;
+    const settings = join(tempDir(), "settings.json");
+    writeFileSync(settings, JSON.stringify({ roles: { planner: { model: "acme/mid", deeper: { model: "acme/strong" } }, hole: { model: "acme/mid" }, verifier: { model: "acme/mid" }, escalation: { model: "acme/strong", maxShare: 0.3 } } }));
+    const out: string[] = [];
+    // The run after the start output fails on the stub; the banner is what this test reads.
+    await solveCommand("(n : ℕ) : n + 0 = n", { out: join(tempDir(), "run"), noCheck: true, max: 2, host: "local", yes: true, model: "acme/mid", settings }, { out: (l) => out.push(l), err: () => {}, models, system: BARE_MACHINE }).catch(() => 0);
+    const line = out.find((l) => l.startsWith("Defaults: ")) ?? "";
+    assert.match(line, /roles \(asked for with --role or a settings file\): planner on acme\/mid, deeper on acme\/strong; hole on acme\/mid; verifier on acme\/mid; escalation to acme\/strong \(at most 0\.3 of the allowance\)/);
   });
 });
 

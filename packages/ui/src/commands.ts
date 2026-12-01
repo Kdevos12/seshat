@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyStatement, DEFAULTS_NAMES, parseSettings, RunSetupError } from "@seshat/orchestrator";
+import type { Models } from "@earendil-works/pi-ai";
+import { classifyStatement, DEFAULTS_NAMES, parseSettings, resolveModel, resolveRoles, type RolesConfig, RunSetupError } from "@seshat/orchestrator";
 import { newId } from "@seshat/core";
 import type { KeyScope } from "./jobs.ts";
 import { readResumeInfo, readRun, runDirectory } from "./reader.ts";
@@ -85,11 +86,43 @@ const ID = /^[A-Za-z0-9_][A-Za-z0-9_.:#/-]{0,200}$/;
 const STRATEGY = /^[A-Za-z0-9_][A-Za-z0-9_. -]{0,80}$/;
 const LINE = /^[A-Za-z0-9_]{1,16}$/;
 
-/** The key scope of a model named `PROVIDER/ID`: that provider's key alone. With no model named the command picks the cheapest, so it may need any. */
-function scopeOf(model: string | undefined): KeyScope {
+/**
+ * The key scope of a model named `PROVIDER/ID`: that provider's key alone, and the keys of the providers of the other models the settings name (`others`:
+ * a role's, a deeper or escalation model, the consult model). With no model named the command picks the cheapest, so it may need any.
+ */
+function scopeOf(model: string | undefined, others: readonly string[] = []): KeyScope {
   if (model === undefined) return { mode: "all" };
   const slash = model.indexOf("/");
-  return slash > 0 ? { mode: "provider", provider: model.slice(0, slash) } : { mode: "all" };
+  if (slash <= 0) return { mode: "all" };
+  const provider = model.slice(0, slash);
+  const also = [...new Set(others.map((m) => m.slice(0, Math.max(0, m.indexOf("/")))).filter((p) => p !== "" && p !== provider))];
+  return { mode: "provider", provider, ...(also.length > 0 ? { also } : {}) };
+}
+
+/** The models a settings object names besides the run's: each role's, its deeper one, the escalation's (MM2) and the consult model. */
+export function settingsModels(settings: unknown): string[] {
+  if (typeof settings !== "object" || settings === null) return [];
+  const { roles, consult } = settings as { roles?: Record<string, { model?: unknown; deeper?: { model?: unknown } } | undefined>; consult?: { model?: unknown } };
+  const names = [
+    ...Object.values(roles ?? {}).flatMap((r) => (typeof r === "object" && r !== null ? [r.model, r.deeper?.model] : [])),
+    consult?.model,
+  ];
+  return names.filter((n): n is string => typeof n === "string");
+}
+
+/**
+ * Looks up the models of the settings' `roles` (plan change MM2) as `harness run|solve` does at its start, with the same function (`resolveRoles` over
+ * `resolveModel`): an unknown name, or a provider without credentials, is refused with the command line's words, before anything starts or is written.
+ */
+export async function checkSettingsModels(body: Body, models: Models): Promise<void> {
+  const roles = (body.settings as { roles?: unknown } | undefined | null)?.roles;
+  if (roles === undefined || roles === null || typeof roles !== "object") return;
+  try {
+    await resolveRoles(roles as RolesConfig, (name) => resolveModel(models, name));
+  } catch (error) {
+    if (error instanceof RunSetupError) throw new RequestError(error.message);
+    throw error;
+  }
 }
 
 function runModel(dir: string): string | undefined {
@@ -232,7 +265,7 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: false,
-        keys: scopeOf(model),
+        keys: scopeOf(model, settingsModels(body.settings)),
         prepare: () => {
           mkdirSync(inputs, { recursive: true, mode: 0o700 });
           writeFileSync(file, statement, { mode: 0o600, flag: "wx" });
@@ -286,7 +319,7 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: true,
-        keys: scopeOf(model),
+        keys: scopeOf(model, settingsModels(body.settings)),
         ...(chosen.write !== undefined ? { prepare: chosen.write } : {}),
         ...(chosen.remove !== undefined ? { cleanup: chosen.remove } : {}),
       };

@@ -38,7 +38,7 @@ The model of the run and how it is asked.
 
 - prover, planner, hole, verifier, consult (role): { model, settings: { temperature, topP, thinking } }; flags --role ROLE=MODEL, --role-setting ROLE.KEY=VALUE
 - escalation (role): { model, maxShare }, the planner's next model after two rounds without Lean progress; --role escalation=MODEL, --role-setting escalation.maxShare=X
-- deeper (planner and hole only): { model?, settings? }, the role's model and settings for its calls at DP7 depth 1 or more (a hole's local redraft and the sessions on the redraft's holes); settings file only (plan change MM1)
+- deeper (planner and hole only): { model?, settings? }, the role's model and settings for its calls at DP7 depth 1 or more (a hole's local redraft and the sessions on the redraft's holes); no flag: a settings file, which the interface's settings panel writes with a model picker per role (plan changes MM1, MM2)
 
 ### budget
 

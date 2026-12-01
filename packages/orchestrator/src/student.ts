@@ -111,8 +111,8 @@ export function describeSet(name: DefaultsName, offers?: (capability: string) =>
   if (sw.leanLsp) lines.push(`${LEAN_LSP_TOOL} for the prover (goals, diagnostics, several tactics at a line)${offers !== undefined && !offers(LEAN_LSP_TOOL) ? " (this host does not offer it)" : ""}`);
   // Not in any set: only a run that was asked for it (`--consult`, plan change NL3, beta).
   if (on.consult !== undefined) lines.push(`the consult tool (beta, asked for with --consult): the prover may put ${on.consult.maxCalls ?? DEFAULT_CONSULT_CALLS} question(s) a session to ${on.consult.model}; its answer is advice, only Lean decides`);
-  // Not in any set either: a model, and settings, per role (`--role`, `--role-setting`, plan changes CA15 and CA23).
-  if (on.roles !== undefined && describeRoles(on.roles) !== "") lines.push(`roles (asked for with --role): ${describeRoles(on.roles)}`);
+  // Not in any set either: a model, and settings, per role (`--role`, `--role-setting`, or the settings file the panel writes; plan changes CA15, CA23, MM2).
+  if (on.roles !== undefined && describeRoles(on.roles) !== "") lines.push(`roles (asked for with --role or a settings file): ${describeRoles(on.roles)}`);
   return lines;
 }
 

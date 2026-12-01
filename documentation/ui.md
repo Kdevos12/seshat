@@ -236,6 +236,18 @@ references from their environment when they read the file (`withAgentKeys` in `s
 command before anything is spent), and the values go to `externalAgent.secrets`, hidden in what the job records, as with
 `--external-agent-config`. The setting still needs `longProof` and line M12 with its option `blueprints`, which `checkConfig` asks for.
 
+**Models by role (MM2).** `roles` ([models-setup.md](models-setup.md#roles-a-model-and-settings-for-each-place-a-model-is-called-ca15-ca23)) has one fold
+per role of `GET /api/parameters` (`roles`: `prover`, `planner`, `hole`, `verifier`, `consult`), each with a model picker; `planner` and `hole`
+also have one for `deeper` (their calls at DP7 depth 1 or more, the roles that `DEEPER_ROLES` names), and a fold `escalation` has the planner's
+next model and its `maxShare` (the default share, 0.25, as placeholder). A picker lists the models of the providers with credentials, as
+`harness models PROVIDER` lists them (`GET /api/providers/ID/models`), each with its price in dollars per million input and output tokens, and
+says the price of the one chosen; a name can also be typed. A picker left empty is not written, and a role left with nothing is dropped
+(`setJsonPath`); the sampling settings (`temperature`, `topP`, `thinking`) stay under "Edit as JSON", which keeps what the pickers do not set.
+On start the server looks the models up with the function `harness run|solve` uses at its start (`resolveRoles` over `resolveModel`), so an
+unknown model, or a provider with no credentials, is refused with the command line's words (`roles.hole.model "x/y": unknown model ...`),
+and nothing starts or is written (`checkSettingsModels`). The command then gets the keys of the roles' providers besides the run model's
+(`KeyScope.also`). `harness solve`'s defaults line names the roles of the settings file (`roles (asked for with --role or a settings file): ...`).
+
 ![The settings panel of the start form](images/ui-settings.png)
 
 ## Tests

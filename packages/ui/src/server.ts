@@ -62,7 +62,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     ...(options.command !== undefined ? { command: options.command } : {}),
     cwd: process.cwd(),
     // A command gets the stored key of the provider it is told to use, not every key the file holds.
-    env: (scope) => ({ ...baseEnv, ...keys.env(scope.mode === "none" ? [] : scope.mode === "all" ? undefined : [scope.provider]) }),
+    env: (scope) => ({ ...baseEnv, ...keys.env(scope.mode === "none" ? [] : scope.mode === "all" ? undefined : [scope.provider, ...(scope.also ?? [])]) }),
     secrets: () => {
       try {
         return keys.secrets();

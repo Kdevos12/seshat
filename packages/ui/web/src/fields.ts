@@ -198,3 +198,29 @@ export function isMetered(settings: Readonly<Record<string, unknown>>, choices: 
   const transport = typeof settings.transport === "string" ? settings.transport : "cli";
   return choices.metered.some((m) => m.agent === settings.agent && m.transport === transport);
 }
+
+/** The value at `path` of a JSON object, or undefined when a step on the way is not an object. */
+export function getPath(object: unknown, path: readonly string[]): unknown {
+  let here = object;
+  for (const key of path) {
+    if (typeof here !== "object" || here === null || Array.isArray(here)) return undefined;
+    here = (here as Record<string, unknown>)[key];
+  }
+  return here;
+}
+
+/** A model as the pickers of `roles` list it (MM2): `provider/id`, and its price as `harness models PROVIDER` prints it. */
+export function modelLabel(m: { name: string; inputPrice: number; outputPrice: number }): string {
+  return `${m.name} ($${m.inputPrice}/$${m.outputPrice} per million input/output tokens)`;
+}
+
+/**
+ * Whether the panel can show `roles` as pickers (MM2): an object whose roles (and their `deeper`) are objects, each `model` text where given. Anything
+ * else keeps the JSON box alone, and the server says what is wrong with it.
+ */
+export function rolesReadable(text: string): boolean {
+  const roles = jsonObject(text);
+  if (roles === undefined) return false;
+  const use = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && ((v as { model?: unknown }).model === undefined || typeof (v as { model?: unknown }).model === "string");
+  return Object.values(roles).every((r) => use(r) && ((r as { deeper?: unknown }).deeper === undefined || use((r as { deeper?: unknown }).deeper)));
+}

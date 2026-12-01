@@ -1,4 +1,4 @@
-import { DEFAULT_DEFAULTS, externalAgentChoices, GROUP_SUMMARY, LINES, PARAMETER_GROUPS, RUN_PARAMETERS, settingKind, settingsFileKeys, solveDefaultsOf, SOLVE_OWN_FLAGS, type DefaultsName, type ParameterStatus, type ParameterUi, type RunConfig, type SettingKind } from "@seshat/orchestrator";
+import { DEEPER_ROLES, DEFAULT_DEFAULTS, DEFAULT_ESCALATION_SHARE, externalAgentChoices, ROLES, GROUP_SUMMARY, LINES, PARAMETER_GROUPS, RUN_PARAMETERS, settingKind, settingsFileKeys, solveDefaultsOf, SOLVE_OWN_FLAGS, type DefaultsName, type ParameterStatus, type ParameterUi, type RunConfig, type SettingKind } from "@seshat/orchestrator";
 
 /**
  * The catalogue the settings menu is drawn from (`GET /api/parameters`): the entries of `packages/orchestrator/src/parameters.ts` that a person sees
@@ -48,6 +48,8 @@ export interface ParameterList {
   lines: LineView[];
   /** What the "External coding agent" fields offer (plan change EA6): the agents, the transports, the caps' defaults, and which default commands report a cost. */
   externalAgent: ReturnType<typeof externalAgentChoices>;
+  /** What the model pickers of `roles` offer (plan change MM2): the roles, the ones that may carry `deeper`, and the escalation's default share. */
+  roles: { roles: string[]; deeper: string[]; escalationShare: number };
 }
 
 /** The lines of the registry that have options, each option typed by its default. */
@@ -92,5 +94,5 @@ export function parameterList(o: { command?: string; defaults?: DefaultsName } =
       ...(set !== undefined && effective[key] !== undefined ? { solveDefault: effective[key], solveSet: set } : {}),
     };
   });
-  return { groups: PARAMETER_GROUPS.filter((g) => parameters.some((p) => p.group === g)).map((id) => ({ id, summary: GROUP_SUMMARY[id] })), parameters, lines: lineViews(), externalAgent: externalAgentChoices() };
+  return { groups: PARAMETER_GROUPS.filter((g) => parameters.some((p) => p.group === g)).map((id) => ({ id, summary: GROUP_SUMMARY[id] })), parameters, lines: lineViews(), externalAgent: externalAgentChoices(), roles: { roles: [...ROLES], deeper: [...DEEPER_ROLES], escalationShare: DEFAULT_ESCALATION_SHARE } };
 }

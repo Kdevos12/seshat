@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { get, message } from "./api.ts";
-import { type AgentChoices, argvOf, envOf, envText, flatFields, isMetered, jsonObject, labelOf, lineOptionValues, setJsonPath, setLineOption, subJson, subValues, type LineOptionKind } from "./fields.ts";
+import { get, message, type ModelInfo, type Provider } from "./api.ts";
+import { type AgentChoices, argvOf, envOf, envText, flatFields, getPath, isMetered, jsonObject, labelOf, lineOptionValues, modelLabel, rolesReadable, setJsonPath, setLineOption, subJson, subValues, type LineOptionKind } from "./fields.ts";
 import { Notice } from "./ui.tsx";
 
 /**
@@ -38,6 +38,7 @@ interface ParameterList {
   parameters: ParameterView[];
   lines?: LineView[];
   externalAgent?: AgentChoices;
+  roles?: RoleChoices;
 }
 
 /**
@@ -250,6 +251,93 @@ function LineOptions(props: { id: string; lines: readonly LineView[]; value: str
   );
 }
 
+/** What `GET /api/parameters` says of `roles` (MM2): the roles, the ones that may carry `deeper`, and the escalation's default share. */
+interface RoleChoices {
+  roles: string[];
+  deeper: string[];
+  escalationShare: number;
+}
+
+/** One model picker: `provider/id`, chosen from the list (`list`, a datalist of the models with their price) or typed; the price of a listed one beneath. */
+function ModelField(props: { id: string; label: JSX.Element; value: string; models: readonly ModelInfo[]; list: string; placeholder: string; put: (value: string | undefined) => void }) {
+  const { id, label, value, models, list, placeholder, put } = props;
+  const listed = models.find((m) => m.name === value.trim());
+  return (
+    <div>
+      <label for={id} class="small">
+        {label}
+      </label>
+      <input id={id} type="text" list={list} value={value} placeholder={placeholder} spellcheck={false} onInput={(e) => {
+        const v = (e.target as HTMLInputElement).value.trim();
+        put(v === "" ? undefined : v);
+      }} />
+      {value.trim() !== "" ? (
+        <p class="muted small">{listed !== undefined ? modelLabel(listed) : "Not among the models of the providers with credentials here: it is looked up when you start, as harness solve looks it up, and refused if unknown."}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * `roles` as model pickers (plan change MM2): one per role, `deeper` for the roles that make calls at DP7 depth 1 or more, and the planner's
+ * `escalation` with its share. The models are those of the providers with credentials, as `harness models PROVIDER` lists them, with their price; a
+ * name typed by hand is looked up by the server when the run starts, with the command line's check. The sampling settings stay under "Edit as JSON",
+ * which keeps what the pickers do not set.
+ */
+function Roles(props: { id: string; choices: RoleChoices; models: readonly ModelInfo[]; value: string; set: (value: string) => void; json: JSX.Element }) {
+  const { id, choices, models, value, set, json } = props;
+  if (!rolesReadable(value)) return json;
+  const object = jsonObject(value) ?? {};
+  const put = (path: string[], v: unknown) => set(setJsonPath(value, path, v));
+  const text = (path: string[]): string => {
+    const v = getPath(object, path);
+    return v === undefined ? "" : String(v);
+  };
+  const list = `${id}-models`;
+  return (
+    <>
+      <datalist id={list}>
+        {models.map((m) => (
+          <option key={m.name} value={m.name}>
+            {modelLabel(m)}
+          </option>
+        ))}
+      </datalist>
+      <div class="subfields roles">
+        {choices.roles.map((role) => (
+          <details key={role} data-role={role} open={object[role] !== undefined ? true : undefined}>
+            <summary class="small">
+              {labelOf(role)}
+              {text([role, "model"]) !== "" ? `: ${text([role, "model"])}` : ""}
+            </summary>
+            <ModelField id={`${id}-${role}`} label={<>Model <code class="muted">{role}.model</code></>} value={text([role, "model"])} models={models} list={list} placeholder="the run's model" put={(v) => put([role, "model"], v)} />
+            {choices.deeper.includes(role) ? (
+              <ModelField id={`${id}-${role}-deeper`} label={<>At the local redraft's depth (DP7 depth 1 or more) <code class="muted">{role}.deeper.model</code></>} value={text([role, "deeper", "model"])} models={models} list={list} placeholder={`the ${role}'s model`} put={(v) => put([role, "deeper", "model"], v)} />
+            ) : null}
+          </details>
+        ))}
+        <details data-role="escalation" open={object.escalation !== undefined ? true : undefined}>
+          <summary class="small">Escalation, the planner's{text(["escalation", "model"]) !== "" ? `: ${text(["escalation", "model"])}` : ""}</summary>
+          <ModelField id={`${id}-escalation`} label={<>Model after two rounds without Lean progress <code class="muted">escalation.model</code></>} value={text(["escalation", "model"])} models={models} list={list} placeholder="none" put={(v) => put(["escalation", "model"], v)} />
+          <div>
+            <label for={`${id}-escalation-maxShare`} class="small">
+              Its most, as a share of the problem's allowance <code class="muted">escalation.maxShare</code>
+            </label>
+            <input id={`${id}-escalation-maxShare`} type="number" step="any" min="0" max="1" value={text(["escalation", "maxShare"])} placeholder={String(choices.escalationShare)} onInput={(e) => {
+              const v = (e.target as HTMLInputElement).value.trim();
+              put(["escalation", "maxShare"], v === "" ? undefined : Number.isFinite(Number(v)) ? Number(v) : v);
+            }} />
+          </div>
+        </details>
+      </div>
+      <details class="expert">
+        <summary class="small">Edit as JSON (and the sampling settings: temperature, topP, thinking)</summary>
+        {json}
+      </details>
+    </>
+  );
+}
+
 /** What the person typed, as the values a settings file holds: the filled-in fields only, or what is wrong with one of them. */
 export function collectSettings(parameters: readonly ParameterView[], raw: Readonly<Record<string, string>>): { settings: Record<string, unknown>; error?: string } {
   const settings: Record<string, unknown> = {};
@@ -284,8 +372,8 @@ export function collectSettings(parameters: readonly ParameterView[], raw: Reado
   return { settings };
 }
 
-function Field(props: { p: ParameterView; value: string; set: (value: string) => void; lines?: readonly LineView[]; agents?: AgentChoices }) {
-  const { p, value, set, lines, agents } = props;
+function Field(props: { p: ParameterView; value: string; set: (value: string) => void; lines?: readonly LineView[]; agents?: AgentChoices; roles?: RoleChoices; models?: readonly ModelInfo[] }) {
+  const { p, value, set, lines, agents, roles, models } = props;
   const id = `setting-${p.key}`;
   const shownDefault = p.solveDefault ?? p.default;
   const mark = p.solveDefault === undefined ? "" : p.solveDefault === "true" ? `on in ${p.solveSet}` : `${p.solveSet} default`;
@@ -304,6 +392,8 @@ function Field(props: { p: ParameterView; value: string; set: (value: string) =>
         <LineOptions id={id} lines={lines} value={value} set={set} json={json} />
       ) : p.key === "externalAgent" && agents !== undefined ? (
         <ExternalAgent id={id} choices={agents} value={value} set={set} json={json} />
+      ) : p.key === "roles" && roles !== undefined ? (
+        <Roles id={id} choices={roles} models={models ?? []} value={value} set={set} json={json} />
       ) : p.kind === "boolean" || p.kind === "choice" ? (
         <select id={id} value={value} onChange={on} aria-describedby={`${id}-help`}>
           <option value="">Default ({shownDefault})</option>
@@ -359,7 +449,7 @@ function Field(props: { p: ParameterView; value: string; set: (value: string) =>
         <input id={id} type={p.kind === "integer" || p.kind === "number" ? "number" : "text"} step={p.kind === "integer" ? "1" : "any"} value={value} onInput={on} placeholder={shownDefault} spellcheck={false} aria-describedby={`${id}-help`} />
       )}
       <p class="muted small" id={`${id}-help`}>
-        {p.summary} {p.key === "lineOptions" && lines !== undefined && lines.length > 0 ? "Each line's options, with their defaults; a line takes them only when it is enabled." : p.key === "externalAgent" && agents !== undefined ? "Off unless an agent is chosen; documentation/library-builder.md, \"The connector\"." : p.kind === "json" && flat === undefined ? `JSON: ${p.type}.` : p.kind === "list" ? "Separate the items with commas." : ""}
+        {p.summary} {p.key === "lineOptions" && lines !== undefined && lines.length > 0 ? "Each line's options, with their defaults; a line takes them only when it is enabled." : p.key === "externalAgent" && agents !== undefined ? "Off unless an agent is chosen; documentation/library-builder.md, \"The connector\"." : p.key === "roles" && roles !== undefined ? "A role not named has the run's model; each call is charged at its own model's price." : p.kind === "json" && flat === undefined ? `JSON: ${p.type}.` : p.kind === "list" ? "Separate the items with commas." : ""}
       </p>
     </div>
   );
@@ -370,6 +460,18 @@ export function SettingsPanel(props: { command: "solve" | "run"; defaults?: "v1"
   const [list, setList] = useState<ParameterList | undefined>();
   const [failed, setFailed] = useState<string | undefined>();
   const [raw, setRaw] = useState<Record<string, string>>({});
+  // The models the pickers of `roles` offer (MM2): those of the providers with credentials, as `harness models PROVIDER` lists them, with their price.
+  const [models, setModels] = useState<ModelInfo[]>([]);
+
+  useEffect(() => {
+    get<{ providers: Provider[] }>("/api/providers").then(
+      async (r) => {
+        const lists = await Promise.all(r.providers.filter((p) => p.configured).map((p) => get<{ models: ModelInfo[] }>(`/api/providers/${encodeURIComponent(p.id)}/models`).then((m) => m.models, () => [] as ModelInfo[])));
+        setModels(lists.flat());
+      },
+      () => setModels([]),
+    );
+  }, []);
 
   useEffect(() => {
     get<ParameterList>(props.command === "solve" ? `/api/parameters?command=solve&defaults=${props.defaults ?? "v2"}` : "/api/parameters").then(setList, (e) => setFailed(message(e)));
@@ -405,7 +507,7 @@ export function SettingsPanel(props: { command: "solve" | "run"; defaults?: "v1"
           const basic = here.filter((p) => p.ui === "basic");
           const advanced = here.filter((p) => p.ui === "advanced");
           if (here.length === 0) return null;
-          const field = (p: ParameterView) => <Field key={p.key} p={p} value={raw[p.key] ?? ""} set={(value) => setRaw((r) => ({ ...r, [p.key]: value }))} {...(list.lines !== undefined ? { lines: list.lines } : {})} {...(list.externalAgent !== undefined ? { agents: list.externalAgent } : {})} />;
+          const field = (p: ParameterView) => <Field key={p.key} p={p} value={raw[p.key] ?? ""} set={(value) => setRaw((r) => ({ ...r, [p.key]: value }))} {...(list.lines !== undefined ? { lines: list.lines } : {})} {...(list.externalAgent !== undefined ? { agents: list.externalAgent } : {})} {...(list.roles !== undefined ? { roles: list.roles } : {})} models={models} />;
           return (
             <fieldset key={g.id} class="group" data-group={g.id}>
               <legend>{labelOf(g.id)}</legend>
