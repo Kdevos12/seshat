@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BlobStore, Journal } from "@seshat/core";
-import { type BankCard, builtinBank, type CardContext, type HeuristicCard } from "@seshat/heuristics";
+import { type BankCard, bucketOf, builtinBank, type CardContext, EXPLORATION_CARDS, type HeuristicCard, statementFeatures } from "@seshat/heuristics";
 import type { FinishedAttempt, JsonObject, ProblemContext, SessionContext } from "@seshat/lines";
 import { type Attempt, MemoryStore } from "@seshat/memory";
 import { allocations, cardEffect, createFleet, drawCard, eligibleCards, FLEET_OPTIONS, heuristicsConfigOf, heuristicSection, runBank, seeded } from "../src/index.ts";
@@ -117,6 +117,67 @@ describe("drawing a session's card", () => {
     assert.equal(section.title, "Heuristic for this session");
     assert.match(section.text, /\[begin text of pack:p\]\n> Ask of p.one\?\n\[end text of pack:p\]/);
     assert.doesNotMatch(heuristicSection(card("b", "vary")).text, /begin text/);
+  });
+});
+
+describe("drawing the CPU exploration cards (CX10) by bucket", () => {
+  // A statement of each move's kind and the domains its problem would carry.
+  const MOVES: ReadonlyArray<readonly [card: string, statement: string, domains: string[]]> = [
+    ["invariant.modular_obstruction", "(x y : ℤ) : x ^ 2 - 3 * y ^ 2 ≠ 2", ["msc:11"]],
+    ["compute.groebner_cofactors", "(x y : ℝ) (h₁ : x + y = 2) (h₂ : x * y = 1) : x ^ 3 + y ^ 3 = 2", ["msc:13"]],
+    ["bounds.sos_then_boxes", "(x y : ℝ) : 2 * x * y ≤ x ^ 2 + y ^ 2", ["msc:26"]],
+    ["counterexample.sat_encoding", "(M : Type) [Mul M] (h : ∀ x y : M, x * y = y * x) : ∀ x y z : M, x * (y * z) = (x * y) * z", ["msc:08"]],
+    ["extremal.local_search", "∃ S : Finset ℕ, S ⊆ Finset.range 40 ∧ S.card = 7 ∧ ∀ a ∈ S, ∀ b ∈ S, ∀ c ∈ S, ∀ d ∈ S, a + b = c + d → a = c ∨ a = d", ["msc:05"]],
+    ["invariant.horn_clauses", "(a b : ℕ → ℤ) (h0 : a 0 = 0 ∧ b 0 = 1) (hs : ∀ n, a (n + 1) = a n + 2 ∧ b (n + 1) = b n + 2) : ∀ n, a n < b n", []],
+    ["extremal.optimize", "IsLeast {n : ℤ | ∃ x y : ℤ, 0 ≤ x ∧ 0 ≤ y ∧ 0 < n ∧ n = 6 * x + 10 * y} 6", []],
+    ["compute.sequence_guess", "(a : ℕ → ℤ) (h0 : a 0 = 1) (hs : ∀ n, a (n + 1) = 2 * a n + 1) : ∀ n, a n = 2 ^ (n + 1) - 1", []],
+  ];
+  const session = (heuristic: BankCard, bucket: string, valid: boolean): Attempt =>
+    ({
+      attemptId: `a_${Math.random()}`, claimId: "c", prover: "p1", iteration: 1, model: "faux/prover", role: "prover", outcome: valid ? "valid" : "invalid",
+      ...(valid ? {} : { failureClass: "tactic_failed" }), startedSeq: 1, settings: { heuristic: heuristic.id, heuristicFamily: heuristic.family, heuristicBucket: bucket },
+    }) as unknown as Attempt;
+
+  it("covers every exploration card, each one in the run's bank", () => {
+    assert.deepEqual(MOVES.map(([id]) => id), EXPLORATION_CARDS.map((c) => c.id));
+    const ids = new Set(runBank({}, config).map((c) => c.id));
+    for (const c of EXPLORATION_CARDS) assert.ok(ids.has(c.id), c.id);
+  });
+
+  it("offers each card to a statement of its move's kind, with no priority before its bucket has a record", () => {
+    const bank = runBank({}, config);
+    for (const [id, statement, domains] of MOVES) {
+      const ctx = context({ domains, features: statementFeatures(statement), attempts: 0 });
+      const eligible = eligibleCards(bank, ctx, undefined);
+      assert.ok(eligible.some((c) => c.id === id), `${id} is eligible`);
+      assert.ok(eligible.length > 1, `${id} competes with the other cards of the bank`);
+      const random = seeded(17);
+      let drawn = 0;
+      for (let k = 0; k < 400; k++) if (drawCard(random, { bank, context: ctx, taken: new Set(), history: [], model: "faux/prover", partial: 0.5, config }).card?.id === id) drawn += 1;
+      assert.ok(drawn > 0 && drawn < 400 / 2, `${id}: ${drawn} of 400 with an empty bucket, drawn like any other card`);
+    }
+  });
+
+  it("learns each card in the bucket of its statement: it is drawn most once it proved there and the others failed", () => {
+    const bank = runBank({}, config);
+    for (const [id, statement, domains] of MOVES) {
+      const features = statementFeatures(statement);
+      const bucket = bucketOf(domains, features);
+      const ctx = context({ domains, features, attempts: 0 });
+      const eligible = eligibleCards(bank, ctx, undefined);
+      const target = eligible.find((c) => c.id === id) as BankCard;
+      const history = [
+        ...Array.from({ length: 16 }, () => session(target, bucket, true)),
+        ...eligible.filter((c) => c.id !== id).flatMap((c) => Array.from({ length: 3 }, () => session(c, bucket, false))),
+      ];
+      const random = seeded(23);
+      const picks: Record<string, number> = {};
+      for (let k = 0; k < 200; k++) {
+        const drawn = drawCard(random, { bank, context: ctx, taken: new Set(), history, model: "faux/prover", partial: 0.5, config }).card?.id ?? "none";
+        picks[drawn] = (picks[drawn] ?? 0) + 1;
+      }
+      assert.ok((picks[id] ?? 0) > 120, `${id} in ${bucket}: ${JSON.stringify(picks)}`);
+    }
   });
 });
 

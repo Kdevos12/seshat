@@ -104,7 +104,7 @@ coarse on purpose, so that a bucket gathers enough sessions to say something.
 ## The built-in cards
 
 `BUILTIN_CARDS` holds the six directives (`DIRECTIVE_CARDS`, all strategy cards with no condition, as
-before the bank) and 27 starter cards (`STARTER_CARDS`) from ten traditions: first principles thinking
+before the bank), 27 starter cards (`STARTER_CARDS`) from ten traditions: first principles thinking
 (unfold the definitions; which hypothesis is used), VOTAT (one parameter at a time; one change between two
 failed checks), strong inference (the discriminating computation), experimental mathematics (guess the
 answer first), Pólya (restate the intent; a known result; working backwards; strengthen the induction
@@ -115,9 +115,34 @@ obstacle before switching). Four cards come from the audit of the third real run
 `invariant.mod_small_prime` (reduce modulo a small number and read the residues), `represent.prime_by_prime`
 (one prime's exponent at a time), `represent.lowest_terms` (a fraction in lowest terms, so that coprimality
 speaks), and the strategy card `strategy.formalizable_route` (of the family `represent`: among several proofs,
-prefer the one whose key lemmas Mathlib has, checked by search or `exact?`, not the shortest on paper). Each is written in our own words; none quotes a book. A test checks that every
-built-in card is valid, that no two overlap, and that M6's framing check finds nothing in any of them (none
-asks to demonstrate the statement).
+prefer the one whose key lemmas Mathlib has, checked by search or `exact?`, not the shortest on paper). Each is written in our own words; none quotes a book.
+
+Last come eight **CPU exploration cards** (`EXPLORATION_CARDS`, plan change CX10,
+[plan-change-cpu-exploration.md](../plans/plan-change-cpu-exploration.md)): one card per exploration move
+that a CX stage serves. Each is a tactic card; its `source` names the move (E1 to E12 of the plan change) and
+the stage and option that serve it, and its `tools` the capabilities, as the other cards do:
+
+| Card | Kind of statement (its `when`) | Move | Served by |
+|---|---|---|---|
+| `invariant.modular_obstruction` | an integer equation: domain `msc:11`, one of `exists`, `inequality`, `divisibility`, and no `real`, `finset_sum` or `function_equation` | E6 | M10's certificate stage (CX4 a, options `certificates`, `maxModulus`); `compute.python` |
+| `compute.groebner_cofactors` | a polynomial identity from hypotheses: `real`, and no `inequality`, `exists`, `function_equation` or `finset_sum` | E6 | CX4 b (`certificates`); `compute.python`, `compute.sage` |
+| `bounds.sos_then_boxes` | a polynomial inequality: `inequality` and `real`, and no `exists`, `function_equation` or `finset_sum` | E6, E8 | CX4 c and d (`certificates`, `maxBoxes`); `compute.python` |
+| `counterexample.sat_encoding` | a finite structure: domain `msc:05` or `msc:08`, and no `real` or `function_equation` | E2, E3 | M11's SAT encoders (CX6, option `sat`); `compute.python` |
+| `extremal.local_search` | a construction with a score: `exists`, domain `msc:05`, `msc:11` or `msc:52`, and no `function_equation` | E2, E9 | M16's local search (CX5, a `SearchSpec`'s `neighborhood`, option `plateauSteps`); `compute.python` |
+| `invariant.horn_clauses` | a loop or process: `forall_nat`, `inequality` and `function_equation`, and no `real` | E5 | the CHC recipe for `smt.z3` (CX7 a, M14's option `invariants`) |
+| `extremal.optimize` | a small extremal question: `exists` and `inequality`, and no `real`, `function_equation`, `finset_sum`, `divisibility` or `prime` | E9 | the Optimize recipe for `smt.z3` (CX7 b, M8's option `optima`) |
+| `compute.sequence_guess` | an integer sequence: `forall_nat` and `function_equation`, and no `real` | E4, E12 | M8's guessing (CX8, option `guess`); `compute.python`, `oeis.search` |
+
+They are ordinary cards and take no other path: the same check and limits (`cardProblems`, 160 characters,
+the framing check), the same filter, the same Thompson draw per bucket with the family's prior, the same
+control and deactivation, and no priority of their own. The stages run without them, when their option is
+on; a card tells a prover that the move exists, for a subgoal the stage never saw or a run with the stage
+off. The kind of statement is read from the lexical features and the problem's domains only, so a card can
+be offered a statement of another kind (an integer equation outside `msc:11` gets no modular card); the
+draw learns where each one helps.
+
+A test checks that every built-in card is valid, that no two overlap, and that M6's framing check finds
+nothing in any of them (none asks to demonstrate the statement).
 
 ## Overlaps
 
@@ -202,7 +227,10 @@ approve is a question the owner has left open (plan change HB5, item 4), and it 
 ## Tested, and not yet
 
 `packages/heuristics/test` covers the card check (every refusal), the built-in bank (valid, no overlap,
-the directives word for word), the statement features, the history counts, the bucket, the conditions and
+the directives word for word), the exploration cards (each loads, names its move and stage, and applies to a
+statement of its move's kind, filed under that statement's bucket), the statement features, the history counts, the bucket, the conditions and
 the overlaps; `packages/guards/test/framing.test.ts` checks that M6's framing check finds nothing in a
 built-in card (there, so that this package does not depend on the guards, which depend on the registry,
-which reads pack cards with this package); `packages/registry/test/packs.test.ts` covers a pack's cards. Not run: any measure of whether a card helps a real model.
+which reads pack cards with this package); `packages/registry/test/packs.test.ts` covers a pack's cards;
+`packages/fleet/test/heuristics.test.ts` draws each exploration card for a statement of its kind, rarely
+with an empty bucket and most often once its bucket's record shows it proved there. Not run: any measure of whether a card helps a real model.

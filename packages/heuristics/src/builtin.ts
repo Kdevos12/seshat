@@ -357,8 +357,123 @@ export const STARTER_CARDS: readonly HeuristicCard[] = [
   },
 ];
 
-/** Every built-in card: the directives, then the starter cards. */
-export const BUILTIN_CARDS: readonly HeuristicCard[] = [...DIRECTIVE_CARDS, ...STARTER_CARDS];
+/**
+ * The CPU exploration cards (plan change CX10): one card per exploration move that a CX stage serves, each naming its
+ * move (E1 to E12 of plan-change-cpu-exploration.md) and the stage, option and tool that serve it in its `source`, and
+ * the capabilities in `tools`, as the other cards do. They are ordinary cards: filtered by their `when` over the same
+ * statement features and domains, drawn by the same Thompson sampling per bucket, measured against the same control,
+ * with no priority of their own. The stages run without them (a stage's option turns it on); a card only tells a
+ * prover that the move exists when the stage is off or the goal is a subgoal the stage never saw.
+ */
+export const EXPLORATION_CARDS: readonly HeuristicCard[] = [
+  {
+    id: "invariant.modular_obstruction",
+    version: 1,
+    family: "invariant",
+    level: "tactic",
+    ask: "Is there a modulus, up to 64 say, at which the integer equation has no solution among the residues? Casting to ZMod m and decide then rules it out.",
+    when: { domains: ["msc:11"], anyFeatures: ["exists", "inequality", "divisibility"] },
+    whenNot: { anyFeatures: ["real", "finset_sum", "function_equation"] },
+    tools: ["compute.python"],
+    expects: "closed",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: move E6, served by M10's certificate stage (CX4 a, options certificates and maxModulus); congruence obstructions to Diophantine equations",
+  },
+  {
+    id: "compute.groebner_cofactors",
+    version: 1,
+    family: "compute",
+    level: "tactic",
+    ask: "Is the goal a polynomial combination of the hypothesis equations? Find the cofactors from a Gröbner basis and close it with linear_combination.",
+    when: { features: ["real"] },
+    whenNot: { anyFeatures: ["inequality", "exists", "function_equation", "finset_sum"] },
+    tools: ["compute.python", "compute.sage"],
+    expects: "closed",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: move E6, served by M10's certificate stage (CX4 b, option certificates); Buchberger (1965), Gröbner bases; Mathlib's polyrith",
+  },
+  {
+    id: "bounds.sos_then_boxes",
+    version: 1,
+    family: "bounds",
+    level: "tactic",
+    ask: "Is one side minus the other a sum of squares, perhaps times the hypotheses? If not, split the domain into boxes and bound the polynomial on each box.",
+    when: { features: ["inequality", "real"] },
+    whenNot: { anyFeatures: ["exists", "function_equation", "finset_sum"] },
+    tools: ["compute.python"],
+    expects: "closed",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: moves E6 and E8, served by M10's certificate stage (CX4 c and d, options certificates and maxBoxes); Parrilo (2003), sums of squares; Garloff (1986), Bernstein expansion",
+  },
+  {
+    id: "counterexample.sat_encoding",
+    version: 1,
+    family: "counterexample",
+    level: "tactic",
+    ask: "Is the object you need finite, a small table or a graph? Encode its conditions as SAT clauses with symmetry breaking: a solver finds one or rules out each size.",
+    when: { domains: ["msc:05", "msc:08"] },
+    whenNot: { anyFeatures: ["real", "function_equation"] },
+    tools: ["compute.python"],
+    expects: "counterexample",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: moves E2 and E3, served by M11's SAT encoders (CX6, option sat); Crawford, Ginsberg, Luks and Roy (1996), symmetry-breaking predicates",
+  },
+  {
+    id: "extremal.local_search",
+    version: 1,
+    family: "extremal",
+    level: "tactic",
+    ask: "Is this a construction judged by a score? Start from a good object and improve it by small moves, swaps or flips, before you design a new one.",
+    when: { domains: ["msc:05", "msc:11", "msc:52"], features: ["exists"] },
+    whenNot: { anyFeatures: ["function_equation"] },
+    tools: ["compute.python"],
+    expects: "witness",
+    tradition: "experimental",
+    source: "Seshat's plan change CX10: moves E2 and E9, served by M16's local search (CX5, a SearchSpec's neighborhood, option plateauSteps); Kirkpatrick, Gelatt and Vecchi (1983), simulated annealing",
+  },
+  {
+    id: "invariant.horn_clauses",
+    version: 1,
+    family: "invariant",
+    level: "tactic",
+    ask: "Write the process as a start state and a step: which invariant, implying the property, would a Horn clause solver return? Then induct on the steps.",
+    when: { features: ["forall_nat", "inequality", "function_equation"] },
+    whenNot: { anyFeatures: ["real"] },
+    tools: ["smt.z3"],
+    expects: "lemma",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: move E5, served by the CHC recipe for smt.z3 (CX7 a, M14's option invariants); Komuravelli, Gurfinkel and Chaki (2014), Spacer",
+  },
+  {
+    id: "extremal.optimize",
+    version: 1,
+    family: "extremal",
+    level: "tactic",
+    ask: "Is the answer an optimum over a few integers under linear constraints? Ask an optimizing solver for the value and a point attaining it, then check both sides.",
+    when: { features: ["exists", "inequality"] },
+    whenNot: { anyFeatures: ["real", "function_equation", "finset_sum", "divisibility", "prime"] },
+    tools: ["smt.z3"],
+    expects: "witness",
+    tradition: "automated_reasoning",
+    source: "Seshat's plan change CX10: move E9, served by the Optimize recipe for smt.z3 (CX7 b, M8's option optima); Bjørner, Phan and Fleckenstein (2015), an optimizing SMT solver",
+  },
+  {
+    id: "compute.sequence_guess",
+    version: 1,
+    family: "compute",
+    level: "tactic",
+    ask: "Which recurrence do the first terms of the sequence satisfy, does it solve to a closed form, and how fast does it grow? State each as a conjecture.",
+    when: { features: ["forall_nat", "function_equation"] },
+    whenNot: { anyFeatures: ["real"] },
+    tools: ["compute.python", "oeis.search"],
+    expects: "lemma",
+    tradition: "experimental",
+    source: "Seshat's plan change CX10: moves E4 and E12, served by M8's guessing through compute.python (CX8, option guess); Kauers and Paule, The Concrete Tetrahedron (2011)",
+  },
+];
+
+/** Every built-in card: the directives, the starter cards, then the CPU exploration cards. */
+export const BUILTIN_CARDS: readonly HeuristicCard[] = [...DIRECTIVE_CARDS, ...STARTER_CARDS, ...EXPLORATION_CARDS];
 
 /** The directives as the fleet reads them: label to text. */
 export const DIRECTIVE_TEXTS: Readonly<Record<string, string>> = Object.fromEntries(DIRECTIVE_CARDS.map((card) => [card.id, card.ask]));
