@@ -17,9 +17,15 @@ export interface CampaignConfig {
   reflect?: boolean;
   /** Dollars of spend without frontier growth that make a plateau and change the mode (plan change LH5). Default 10% of the allowance. */
   plateauUsd?: number;
+  /** The preset the campaign began with (`--long`, `CAMPAIGN_PRESETS` in `campaign-start.ts`). Recorded so that a resume knows it; what it set is in the configuration. Absent: none. */
+  preset?: CampaignPreset;
 }
 
-export const CAMPAIGN_KEYS = ["usdPerDay", "until", "spiralTurns", "dossierTokens", "deadEnds", "reflect", "plateauUsd"] as const;
+/** The presets of `harness campaign`: `long` (`--long`) is for long proofs, where the cost is linear in the length. */
+export const CAMPAIGN_PRESET_NAMES = ["long"] as const;
+export type CampaignPreset = (typeof CAMPAIGN_PRESET_NAMES)[number];
+
+export const CAMPAIGN_KEYS = ["usdPerDay", "until", "spiralTurns", "dossierTokens", "deadEnds", "reflect", "plateauUsd", "preset"] as const;
 
 export const DEFAULT_SPIRAL_TURNS = 8;
 
@@ -32,7 +38,7 @@ export const UNBOUNDED_SESSIONS = 1_000_000;
 /** What `RunConfig.campaign` allows. Problems in words; empty: fine. */
 export function campaignConfigProblems(config: unknown): string[] {
   if (config === undefined) return [];
-  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["campaign must be an object: { usdPerDay?: number, until?: string, spiralTurns?: number, dossierTokens?: number, deadEnds?: number, reflect?: boolean, plateauUsd?: number }"];
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["campaign must be an object: { usdPerDay?: number, until?: string, spiralTurns?: number, dossierTokens?: number, deadEnds?: number, reflect?: boolean, plateauUsd?: number, preset?: \"long\" }"];
   const c = config as Record<string, unknown>;
   const problems: string[] = [];
   for (const key of Object.keys(c)) if (!(CAMPAIGN_KEYS as readonly string[]).includes(key)) problems.push(`campaign.${key} is not a setting (${CAMPAIGN_KEYS.join(", ")})`);
@@ -44,6 +50,7 @@ export function campaignConfigProblems(config: unknown): string[] {
   }
   if (c.reflect !== undefined && typeof c.reflect !== "boolean") problems.push(`campaign.reflect must be true or false, got ${String(c.reflect)}`);
   if (c.plateauUsd !== undefined && !(typeof c.plateauUsd === "number" && Number.isFinite(c.plateauUsd) && c.plateauUsd > 0)) problems.push(`campaign.plateauUsd must be a positive number, got ${String(c.plateauUsd)}`);
+  if (c.preset !== undefined && !(CAMPAIGN_PRESET_NAMES as readonly unknown[]).includes(c.preset)) problems.push(`campaign.preset must be one of ${CAMPAIGN_PRESET_NAMES.join(", ")}, got ${String(c.preset)}`);
   return problems;
 }
 
@@ -51,5 +58,5 @@ export function campaignConfigProblems(config: unknown): string[] {
 export function readCampaignConfig(recorded: unknown): CampaignConfig | undefined {
   if (typeof recorded !== "object" || recorded === null || Array.isArray(recorded) || campaignConfigProblems(recorded).length > 0) return undefined;
   const r = recorded as CampaignConfig;
-  return { ...(r.usdPerDay !== undefined ? { usdPerDay: r.usdPerDay } : {}), ...(r.until !== undefined ? { until: r.until } : {}), ...(r.spiralTurns !== undefined ? { spiralTurns: r.spiralTurns } : {}), ...(r.dossierTokens !== undefined ? { dossierTokens: r.dossierTokens } : {}), ...(r.deadEnds !== undefined ? { deadEnds: r.deadEnds } : {}), ...(r.reflect !== undefined ? { reflect: r.reflect } : {}), ...(r.plateauUsd !== undefined ? { plateauUsd: r.plateauUsd } : {}) };
+  return { ...(r.usdPerDay !== undefined ? { usdPerDay: r.usdPerDay } : {}), ...(r.until !== undefined ? { until: r.until } : {}), ...(r.spiralTurns !== undefined ? { spiralTurns: r.spiralTurns } : {}), ...(r.dossierTokens !== undefined ? { dossierTokens: r.dossierTokens } : {}), ...(r.deadEnds !== undefined ? { deadEnds: r.deadEnds } : {}), ...(r.reflect !== undefined ? { reflect: r.reflect } : {}), ...(r.plateauUsd !== undefined ? { plateauUsd: r.plateauUsd } : {}), ...(r.preset !== undefined ? { preset: r.preset } : {}) };
 }

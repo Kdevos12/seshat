@@ -150,6 +150,27 @@ mode adds is a Lean statement or an evidence need, and only the certifier's kern
 The supervisor takes the wall clock and the sleep as options, so a test advances a simulated clock; the same
 clock goes to the turns' `wallClock`.
 
+## Long proofs (--long)
+
+`harness campaign STATEMENT --long` is a preset for long proofs, where the cost is linear in the length: a proof of hundreds of
+lines that is drafted as a `have` sketch, lifted into holes, and closed hole by hole. It is a table of overrides
+(`CAMPAIGN_PRESETS` in `packages/orchestrator/src/campaign-start.ts`), laid over what a campaign sets and under what you give.
+It sets:
+
+| Setting | Value | What it does |
+|---|---|---|
+| `longProof` | `{ drafts: 3, depth: 3, holeProgress: true }` | three drafts of the `have` sketch, the one with the fewest holes kept; a hole that ended too hard is drafted again as a blueprint of its own, nested at most 3 deep (DP7; the default is 1); a hole cut by its turns gets more sessions while Lean shows progress (VL3, M12's `holeContinuation: "progress"`) ([scheduler.md](scheduler.md#long-proofs-the-have-sketch-and-its-lifter-plan-changes-lp2-dp1-to-dp3)) |
+| `frontier` | `{ show: true }` | the frontier shown to the provers (a campaign already has it) |
+| `sorryBattery` | `{}` | line M10's tactics tried, with no model call, on each `sorry` a session leaves ([classical.md](classical.md#the-battery-on-a-sessions-sorry)) |
+| `triage`, `lines` M12 with `blueprints`, `informalFirst` (one verifier pass) | | what `longProof` needs to run: the `long` class comes from the triage, the draft and the holes are line M12's, and the draft is made from an accepted informal proof; M12 is added to the defaults set's lines |
+
+A flag or a settings-file key you give wins over the preset: an object it sets (`longProof`, `lineOptions`, `frontier`) is merged
+one level down, so `longProof: { drafts: 5 }` keeps depth 3. `--lines` replaces the lines, M12 included, and a run without M12's
+blueprints is refused with `longProof` at its start. The preset's name is recorded in `campaign.preset` of the run's configuration
+(and what it set is in the configuration too), so `harness campaign --resume` keeps it; `--long` is refused with `--resume`, as the other campaign flags are, and with
+`harness solve`, which has no preset. Without `--long` a campaign's configuration is what it was. A short proof gains nothing from it: it adds the
+informal proof, the drafts and the battery to the cost.
+
 ## From the local interface
 
 `harness ui` starts a campaign from its start form ("Let it run for days": the allowance, the dollars a day, the end), shows

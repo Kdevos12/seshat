@@ -12,13 +12,13 @@ import { classifyStatement, DEFAULT_HEADER, solve, SolveInputError, type Signatu
 import { watchProgress } from "./progress.ts";
 import { type CeilingEstimate, estimateFor, estimateLine, type Measured, measuredSessions } from "./estimate.ts";
 import { COMPUTE_TOOLS } from "./tools.ts";
-import { chooseModel, MIN_CONTEXT_WINDOW, hostComputeTool, LEAN_LSP_TOOL, DEFAULT_DEFAULTS, DEFAULTS_NAMES, type DefaultsName, describeSet, SEARCH_CAPABILITY, SOLVE_SWITCHES, STUDENT_DEFAULT_MAX_USD, studentLines } from "./student.ts";
+import { chooseModel, MIN_CONTEXT_WINDOW, hostComputeTool, LEAN_LSP_TOOL, DEFAULT_DEFAULTS, DEFAULTS_NAMES, type DefaultsName, describeSet, SEARCH_CAPABILITY, SOLVE_SWITCHES, STUDENT_DEFAULT_MAX_USD, setLines } from "./student.ts";
 import { isLeanSketchPath, readLeanSketchFile, readSketchFile } from "./sketch.ts";
 import { personName } from "./team.ts";
 import { resumeBench, type RunConfig, type RunOptions } from "./run.ts";
 import type { CampaignConfig } from "./campaign-config.ts";
 import { runCampaign } from "./campaign.ts";
-import { campaignBase, campaignTurnUsd } from "./campaign-start.ts";
+import { campaignSettings, campaignTurnUsd } from "./campaign-start.ts";
 import { describeSettings, readSettingsFile, type Settings } from "./settings-file.ts";
 
 /** The flags of `harness doctor` and `harness solve` that the commands read. */
@@ -375,7 +375,7 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
       io.err("harness campaign never waits for a person: --horizon campaign and --human digest are what it has");
       return 2;
     }
-    settings.base = { ...campaignBase(campaign), ...settings.base };
+    settings.base = campaignSettings(campaign, settings.base);
     if (campaign.offPeak !== false && settings.offpeak === undefined) settings.offpeak = {};
   }
   const statement = readStatement(argument, flags);
@@ -420,7 +420,7 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
     io.err(switches.conflict);
     return 2;
   }
-  io.out(`Host: ${host}. Lines: ${(settings.lines ?? studentLines(defaults as DefaultsName)).join(", ")}, with the budget gate and the probe first.`);
+  io.out(`Host: ${host}. Lines: ${setLines(defaults as DefaultsName, { ...(settings.lines !== undefined ? { lines: settings.lines } : {}), base: settings.base }).join(", ")}, with the budget gate and the probe first.`);
   io.out(outsideLine(flags, io.ask !== undefined || process.stdin.isTTY === true));
 
   // The machine: what a run cannot start without is said now, in words, and nothing is spent.

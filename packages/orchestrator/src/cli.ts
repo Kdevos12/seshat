@@ -102,7 +102,7 @@ const usage = `usage:
   harness remove NAME [--packs-dir DIR]
   harness report RUN_DIR [--json]
   harness view RUN_DIR [--out FILE]
-  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--turn-usd X] [the other flags of solve]
+  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--long] [--turn-usd X] [the other flags of solve]
   harness campaign --resume RUN_DIR | --watch RUN_DIR   (take up a campaign whose supervisor ended; the watchdog restarts it with a backoff)
               (a run that continues alone: turns that do not wait, the digest campaign/digest.md after each; documentation/campaign.md)
   harness solve STATEMENT|FILE [--horizon episode] [--human consortium] [--max-usd X] [--model PROVIDER/ID] [--out DIR] [--as NAME] [--yes] [--lean | --prose] [--host HOST]
@@ -1221,6 +1221,7 @@ async function solve(campaign?: NonNullable<SolveFlags["campaign"]>): Promise<nu
   if (target === undefined) throw new UsageError(`${campaign !== undefined ? "campaign" : "solve"} needs a statement: Lean, prose, or a file that holds one`);
   if (third !== undefined) throw new UsageError(`${campaign !== undefined ? "campaign" : "solve"} takes one statement: put it in quotes (got a second argument, ${JSON.stringify(third)})`);
   if (values.lean === true && values.prose === true) throw new UsageError("--lean and --prose cannot both be given");
+  if (campaign === undefined && values.long === true) throw new UsageError("--long is a preset of harness campaign (long proofs, where the cost is linear in the length): a solve is one session-bounded episode; use harness campaign --long, or the settings file for the same options");
   const maxUsd = number("max-usd", values["max-usd"], undefined);
   const turnUsd = number("turn-usd", values["turn-usd"], undefined);
   const lines = values.lines === undefined ? undefined : selectLines();
@@ -1288,6 +1289,7 @@ async function campaignCommand(): Promise<number> {
     ...(usdPerDay !== undefined ? { usdPerDay } : {}),
     ...(until !== undefined ? { until } : {}),
     ...(spiralTurns !== undefined ? { spiralTurns } : {}),
+    ...(values.long === true ? { preset: "long" as const } : {}),
     offPeak: values["no-off-peak"] !== true,
   });
 }
@@ -1303,7 +1305,7 @@ function savedResume(dir: string): { checkout: string; bench?: string; host?: st
 
 /** `harness campaign --resume RUN_DIR`: a supervisor that takes up a campaign whose supervisor ended, everything read from the journal. */
 async function campaignResume(directory: string): Promise<number> {
-  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
+  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns", "long"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
   if (given.length > 0) throw new UsageError(`--resume continues the campaign as it began, from its journal: ${given.map((flag) => `--${flag}`).join(", ")} cannot be given with it`);
   const dir = resolve(directory);
   if (!existsSync(dir)) throw new InputError(`no directory ${dir}`);

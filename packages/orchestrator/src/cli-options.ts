@@ -125,6 +125,7 @@ export const CLI_OPTIONS = {
   "usd-per-day": { type: "string" },
   until: { type: "string" },
   "spiral-turns": { type: "string" },
+  long: { type: "boolean" },
   "off-peak": { type: "boolean" },
   "no-off-peak": { type: "boolean" },
   watch: { type: "string" },

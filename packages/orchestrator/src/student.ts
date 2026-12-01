@@ -267,13 +267,19 @@ export function checkAllowance(maxUsd: number, turnUsd?: number): string[] {
 /** The share of a `solve`'s allowance the intake's judge call may cost at most (documentation/literature.md); the bench arms use it too. */
 export const INTAKE_ALLOWANCE_SHARE = 0.05;
 
+/** The lines of a run: the ones the caller names, or the set's own plus the lines `base.lines` adds (a campaign preset's, `CAMPAIGN_PRESETS`). */
+export function setLines(defaults: DefaultsName, o: Pick<StudentOptions, "lines" | "base"> = {}): string[] {
+  const own = studentLines(defaults);
+  return o.lines !== undefined ? [...o.lines] : [...own, ...(o.base?.lines ?? []).filter((id) => !own.includes(id))];
+}
+
 /**
  * What a set gives a problem whatever the person or the problem (Task 34b, decision I): the set's fields, the lines and line options, the
  * budget gate with the student's settings, and the caller's `base`. `studentConfig` adds the selection, the budget, the consortium mode and
  * the person's options; the arms of `harness ablate --experiment solve-defaults` take this and only this, so that an arm cannot drift from `solve`.
  */
 export function setConfig(defaults: DefaultsName, o: Pick<StudentOptions, "lines" | "hostCheckTimeoutSec" | "base"> = {}): Partial<RunConfig> {
-  const lines = o.lines ?? studentLines(defaults);
+  const lines = setLines(defaults, o);
   // v2 runs M6 for its mechanical repeat rule only: no detector, no model call.
   const repeatOnly = defaults === "v2" && o.lines === undefined && lines.includes("M6");
   const set = DEFAULTS_SETS[defaults];

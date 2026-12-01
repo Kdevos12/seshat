@@ -562,10 +562,10 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
   },
   campaign: {
     group: "human",
-    type: "{ usdPerDay?: number > 0, until?: ISO time, spiralTurns?: integer >= 1, dossierTokens?: integer >= 1, deadEnds?: integer >= 1, reflect?: boolean, plateauUsd?: number > 0 }",
+    type: "{ usdPerDay?: number > 0, until?: ISO time, spiralTurns?: integer >= 1, dossierTokens?: integer >= 1, deadEnds?: integer >= 1, reflect?: boolean, plateauUsd?: number > 0, preset?: \"long\" }",
     default: "absent (no daily cap, no end time, the guard at 8 turns)",
     summary: "The pacing and the guard of a campaign (`harness campaign`): the dollars a UTC day may spend (a turn ends when the day's spend reaches it, the next waits for the next day), the wall-clock end, and the number of turns in a row that spend without the frontier growing that end it as `spiral`. Goes with `horizon` `campaign`.",
-    cli: ["usd-per-day", "until", "spiral-turns"],
+    cli: ["usd-per-day", "until", "spiral-turns", "long"],
     sets: "neither (`harness campaign` sets it from its flags)",
     docs: "campaign.md#The dossier",
     tested: "campaign.test.ts",
@@ -579,6 +579,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
       "deadEnds (integer, 12): dead-end items in view before the least active half of the rest is retired",
       "reflect (boolean, false): one reflection call a turn, $0.25 in all for the run, proposes dead-end items (site `campaign.reflect`)",
       "plateauUsd (number, 10% of the allowance): spend without frontier growth that changes the plateau mode",
+      "preset (\"long\", absent): the preset the campaign began with (`--long`, [campaign.md](campaign.md#long-proofs---long)); recorded so that a resume keeps it",
     ],
   },
   offpeak: {
@@ -828,6 +829,7 @@ export const CLI_FLAGS: readonly CliFlag[] = [
   flag("usd-per-day", ["campaign"], rc("campaign.usdPerDay"), "The most dollars a UTC day may spend: a turn ends when the day's spend reaches it, and the next one waits for the next day."),
   flag("until", ["campaign"], rc("campaign.until"), "An ISO time (2026-12-01T00:00:00Z): the campaign stops at it."),
   flag("spiral-turns", ["campaign"], rc("campaign.spiralTurns"), "Turns in a row that spend without the frontier growing end the campaign (default 8)."),
+  flag("long", ["campaign"], rc("campaign.preset"), "The long-proof preset: longProof (3 drafts), the local redraft to depth 3, a hole continued while Lean shows progress, the frontier shown, the classical battery on each sorry (with triage, line M12's blueprints and the informal proof first, which they need). Flags and settings you give win. Not with --resume."),
   flag("off-peak", ["campaign"], rc("offpeak"), "Start turns and sessions only at the model's off-peak rate (the default of a campaign; the host profile needs a pricing calendar)."),
   flag("no-off-peak", ["campaign"], rc("offpeak"), "A campaign that does not wait for the off-peak window."),
   flag("watch", ["campaign"], cmd("watch a campaign's run directory"), "campaign --watch RUN_DIR: restart the supervisor, with a backoff, when its heartbeat is older than a bound."),
