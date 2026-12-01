@@ -160,7 +160,7 @@ function ExternalAgent(props: { id: string; choices: AgentChoices; value: string
               <label for={`${id}-env`} class="small">
                 Variables the agent gets, by name <code class="muted">env</code>
               </label>
-              <LooseText id={`${id}-env`} shown={env} canonical={(t) => envText(envOf(t)) ?? ""} commit={(t) => put(["env"], envOf(t))} placeholder="ANTHROPIC_API_KEY, or NAME=OTHER_VARIABLE" />
+              <LooseText id={`${id}-env`} shown={env} canonical={(t) => envText(envOf(t)) ?? ""} commit={(t) => put(["env"], envOf(t))} placeholder="AGENT_API_KEY, or NAME=OTHER_VARIABLE" />
               <p class="muted small">Names only: each is written as {"${env:NAME}"} and read when the run starts, never stored here.</p>
             </div>
             {caps.map(([key, step, shown]) => (
