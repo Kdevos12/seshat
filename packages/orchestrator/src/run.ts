@@ -95,7 +95,7 @@ import { checkLeanDraft, leanDraft, type LeanDraftConfig, type LeanDraftDeps } f
 import { checkSorryBattery, type SorryBatteryConfig } from "./sorry-battery.ts";
 import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
 import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
-import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
+import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
 import { checkInformalFirst, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
 import type { TestLemmas } from "@seshat/induction";
@@ -740,7 +740,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             ...config.lineOptions.M12,
           },
           // M3 reads its candidates from the lemmas M12 locks, failed attempts included (DP5).
-          ...((config.lines ?? []).includes("M3") && lp.freeze !== false ? { M3: { fromFrozen: true, ...config.lineOptions.M3 } } : {}),
+          // Past the view's bound, M3's library_search searches the frozen links as a second corpus (VL5b).
+          ...((config.lines ?? []).includes("M3") && lp.freeze !== false ? { M3: { fromFrozen: true, frozenShowAll: lockedViewOf(lp)?.showAll ?? DEFAULT_SHOW_ALL, ...config.lineOptions.M3 } } : {}),
         }
       : (config.lineOptions ?? {});
   const enabled = resolveLines(config.lines ?? [], o.lines ?? LINES, lineOptions);
@@ -1569,8 +1570,10 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       }
 
       ledger.onExhausted(() => controller.abort(ABORT_BUDGET));
+      // Under `longProof` with frozen links the view of the locked prefix is bounded (VL5b); at or below its bound it is what it was.
+      const lockedView = config.longProof === undefined ? undefined : lockedViewOf(config.longProof);
       const workbench = new Workbench({
-        journal, registry, problem, claimId, problemId: entry.id, reference, blobs, ...(certifier !== undefined ? { certifier } : {}),
+        journal, registry, problem, claimId, problemId: entry.id, reference, blobs, ...(certifier !== undefined ? { certifier } : {}), ...(lockedView !== undefined ? { lockedView } : {}),
       });
       live.workbench = workbench;
       workbench.onCandidate(() => controller.abort(ABORT_SOLVED));

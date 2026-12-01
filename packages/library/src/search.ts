@@ -1,4 +1,4 @@
-import { maskCommentsAndStrings, readDeclarationHead, splitCommands } from "@seshat/core";
+import { maskCommentsAndStrings, prepareSketch, readDeclarationHead, splitCommands } from "@seshat/core";
 import type { LeanEnvPin } from "@seshat/registry";
 import { Bm25Index } from "./bm25.ts";
 import { combine, HashedVectors, type Scores, toScores } from "./hybrid.ts";
@@ -103,6 +103,35 @@ export function localEntries(prefix: string): Entry[] {
     });
   });
   return out;
+}
+
+/** What a frozen link is labelled as in a search result (plan change VL5b). */
+export const FROZEN_LABEL = "proved in this problem";
+
+/**
+ * The frozen links of a problem as search entries (plan change VL5b, the second corpus of `library_search`): each lemma or theorem among the Lean texts of the
+ * problem's `accepted_lemmas` nodes (LP3, DP5), by its name and statement, with its text. They are in the problem's file already, locked before the AUX
+ * region, and were accepted by Lean's check there; a definition is not an entry. A name met twice keeps its last text.
+ */
+export function frozenEntries(texts: readonly string[]): Entry[] {
+  const byName = new Map<string, Entry>();
+  for (const text of texts) {
+    for (const command of splitCommands(text)) {
+      if (command.kind !== "code") continue;
+      const body = command.text.trimEnd();
+      const head = readDeclarationHead(body);
+      if (head === undefined || head.name === "" || (head.keyword !== "lemma" && head.keyword !== "theorem")) continue;
+      let statement: string;
+      try {
+        statement = prepareSketch(body, head.name).statement;
+      } catch {
+        continue;
+      }
+      byName.delete(head.name);
+      byName.set(head.name, { id: `frozen:${head.name}`, name: head.name, source: "local", label: FROZEN_LABEL, signature: statement.replace(/\s+/g, " ").trim(), gloss: "", text: body });
+    }
+  }
+  return [...byName.values()];
 }
 
 /** How a tier is ranked: BM25 alone, or the convex combination of BM25 and the hashed vectors (PC5 item 2). */

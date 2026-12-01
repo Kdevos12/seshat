@@ -118,7 +118,13 @@ other half. The default is BM25 alone, because no judged queries exist yet; Task
   as one item, `library:section`: a session may be denied it, and the report of the effect of the section is the memory's
   `itemEffect("library:section")`. The lemmas themselves are Lean-checked and are not what the draw withholds.
 - **The tool `library_search`** (`{query, limit?}`), always offered unless `tool: false`: the same search, for words the
-  prover chooses. It is not drawn.
+  prover chooses. It is not drawn. With `frozenShowAll` above 0 (set under `longProof`, plan change VL5b) and more frozen links
+  than that in the problem's `accepted_lemmas` nodes (the lemmas and theorems M12 locked into the problem's file; a definition is
+  not an entry), the tool also searches them as a second corpus with the same BM25, at most `FROZEN_CAP` (5) of them after this
+  file's own declarations and before the library, each marked `[proved in this problem]` with its Lean text: in the problem's file
+  it is locked already and is used by name, in a hole's own file it is pasted. This is the corpus the bounded view of the locked
+  prefix hides ([scheduler.md](scheduler.md#long-proofs-the-have-sketch-and-its-lifter-plan-changes-lp2-dp1-to-dp3)); at or below
+  the bound, and without the option, the answer is what it was. The briefing section does not search it.
 
 ### `lean.search`, pushed by the harness
 
@@ -187,6 +193,7 @@ Lean meta tool ([lean-meta.md](lean-meta.md)) would replace. PC12 (tactic mining
 | `maxPerAttempt`, `maxPerProblem` | 5, 10 | Candidates read from one attempt; promotions per problem. |
 | `briefingLemmas` | 5 | Results in the briefing section; 0 leaves it out (and nothing is drawn). |
 | `tool` | true | Offer `library_search`. |
+| `frozenShowAll` | 0 | Past this many frozen links of the problem, `library_search` searches them too, marked "proved in this problem"; 0 is off. `RunConfig.longProof` sets it to `freeze.showAll` (40) when it freezes (plan change VL5b). |
 | `ranking`, `bm25Weight` | `bm25`, 0.7 | `bm25` or `hybrid`. |
 | `recheck`, `maxRecheck` | true, 50 | Compile the library again when the Mathlib revision changed. |
 
