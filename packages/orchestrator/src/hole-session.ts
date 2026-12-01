@@ -135,6 +135,7 @@ export async function runHoleSession(d: HoleSessionDeps, request: HoleSessionReq
           site: SITE_HOLE,
           ...(d.role !== undefined ? { role: "hole" } : {}),
           ...(d.role?.record !== undefined ? { settings: d.role.record } : {}),
+          ...(request.depth !== undefined && request.depth >= 1 ? { depth: request.depth } : {}),
           // The session id is in the request so that the audit can find the session's transcript from its calls.
           requestHash: d.blobs.put(JSON.stringify({ session: request.key, claimId: request.claimId, sessionId })),
           durationMs: 0,

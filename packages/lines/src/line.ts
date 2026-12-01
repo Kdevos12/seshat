@@ -427,6 +427,11 @@ export interface HoleSessionRequest {
   name?: string;
   /** Names the session in the journal's model calls (`<task>:<session>`). */
   key: string;
+  /**
+   * The session's DP7 depth: 0 (or absent) for a hole of the problem's blueprint, 1 for a hole of a hole's local redraft, and so on. The `hole` role's
+   * `deeper` model and settings serve depth 1 or more (plan change MM1), and the session's `model_call.finished` events record it when it is 1 or more.
+   */
+  depth?: number;
 }
 
 /** What a hole session says through its `hole_verdict` tool. The verdict is the model's claim; nothing here is a status. */
@@ -745,6 +750,12 @@ export interface LlmRequest {
    * call new (the session number): two calls with one prompt are one call.
    */
   reuse?: boolean;
+  /**
+   * The DP7 depth the call is made at: 0 (or absent) for the problem's own work, 1 or more for a hole's local redraft (line M12's `planner` call that drafts
+   * a hole of nesting 1 is at depth 1). A role's `deeper` model and settings serve depth 1 or more (plan change MM1); the call's `model_call.finished`
+   * records it when it is 1 or more. It is not part of the request sent to the model.
+   */
+  depth?: number;
 }
 
 /** A call whose answer must be JSON of a given shape. */

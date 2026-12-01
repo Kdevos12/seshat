@@ -476,7 +476,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
   },
   roles: {
     group: "model",
-    type: "{ prover?, planner?, hole?, verifier?, consult?: { model?, settings? }, escalation?: { model, maxShare } }",
+    type: "{ prover?, planner?, hole?, verifier?, consult?: { model?, settings?, deeper? }, escalation?: { model, maxShare } }",
     default: "absent (every role has the run's model and settings)",
     summary: "A model, and sampling settings (temperature, topP, thinking), for each place the harness calls a model from; each call is charged at its own model's price.",
     cli: ["role", "role-setting"],
@@ -488,6 +488,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
     fields: [
       "prover, planner, hole, verifier, consult (role): { model, settings: { temperature, topP, thinking } }; flags --role ROLE=MODEL, --role-setting ROLE.KEY=VALUE",
       "escalation (role): { model, maxShare }, the planner's next model after two rounds without Lean progress; --role escalation=MODEL, --role-setting escalation.maxShare=X",
+      "deeper (planner and hole only): { model?, settings? }, the role's model and settings for its calls at DP7 depth 1 or more (a hole's local redraft and the sessions on the redraft's holes); settings file only (plan change MM1)",
     ],
   },
   lines: {

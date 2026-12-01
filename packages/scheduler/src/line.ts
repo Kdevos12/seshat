@@ -735,15 +735,16 @@ export function createM12Line(): Line {
    * One planner call in a fresh context (site `scheduler.planner`, the planner's role), the same for a refinement round and for a draft: the budget gate prices
    * it as a task of one call, and its answer is the regions it wrote (`keys`: the aux region is asked for a round, the proof alone for a draft; the aux is
    * empty when not asked). `skip`: the gate refused; `stopped`: the problem ended; `failed`: the model call failed (not a bad answer); `flaw`: the answer was no blueprint.
+   * `depth`: the call's DP7 depth (`LlmRequest.depth`), 1 or more for a hole's local redraft; absent for the problem's own.
    */
-  async function askPlanner(problem: ProblemContext, prompt: string, keys: readonly ("aux" | "proof")[]): Promise<{ skip: string } | { stopped: true } | { failed: string } | { flaw: string } | { written: { aux: string; proof: string } }> {
+  async function askPlanner(problem: ProblemContext, prompt: string, keys: readonly ("aux" | "proof")[], depth = 0): Promise<{ skip: string } | { stopped: true } | { failed: string } | { flaw: string } | { written: { aux: string; proof: string } }> {
     if (problem.budget.ask !== undefined) {
       const answer = await problem.budget.ask({ site: "task", estimateUsd: priceBook(sessionRecords(problem)).sessionUsd * PLANNER_CALL_SHARE });
       if (answer.action === "skip") return { skip: answer.reason };
     }
     try {
       const answer = await completeJson<{ aux?: unknown; proof?: unknown }>(problem.llm, {
-        prompt, site: SITE_PLANNER, reuse: true,
+        prompt, site: SITE_PLANNER, reuse: true, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}),
         schema: { type: "object", properties: { aux: { type: "string" }, proof: { type: "string" } }, required: [...keys] },
       });
       if (typeof answer.value.proof === "string" && (!keys.includes("aux") || typeof answer.value.aux === "string")) return { written: { aux: keys.includes("aux") ? (answer.value.aux as string) : "", proof: tacticsOf(answer.value.proof) } };
@@ -832,11 +833,13 @@ export function createM12Line(): Line {
     if (informal === undefined) return "none";
     const name = hole === undefined ? undefined : (holeInfo(problem, hole, true)?.name ?? "aux_lemma");
     const what = name === undefined ? "the draft blueprint from the informal proof" : `the local redraft of ${name}`;
+    // A hole's redraft is made at the hole's nesting (1 for a hole of the problem's blueprint): the depth a role's `deeper` serves (MM1).
+    const depth = hole === undefined ? 0 : nestingOf(problem, hole);
     const drafts: Draft[] = [];
     let stopped: string | undefined;
     let skipped = false;
     for (let k = 1; k <= s.drafts && stopped === undefined; k++) {
-      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}) }), ["proof"]);
+      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}) }), ["proof"], depth);
       // A hole's redraft is named by the hole's name and the end of its claim id: two holes of one name (in two blueprints) have two ids, the same on a resume.
       const attemptId = `${hole === undefined ? "planner_draft" : `${name}@${hole.slice(-6)}:draft`}${s.drafts > 1 ? `_${k}` : ""}`;
       if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole));
@@ -1248,7 +1251,9 @@ export function createM12Line(): Line {
           externalInfo = about;
           result = rest;
         } else {
-          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({ claimId, prompt, turns, key: sessionId, name: info.name, done });
+          // A hole of a hole's redraft is worked at the redraft's depth (its nesting less one): the depth a role's `deeper` serves (MM1).
+          const depth = nestingOf(problem, claimId) - 1;
+          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({ claimId, prompt, turns, key: sessionId, name: info.name, done, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}) });
         }
       } catch (error) {
         if (isInterrupted(error)) throw error;

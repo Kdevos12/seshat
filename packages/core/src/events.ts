@@ -570,6 +570,8 @@ export interface EventDataMap {
     settings?: { [key: string]: Json };
     /** Set when the planner's call went to the escalation model: the planner's own model, and the refinement rounds in a row without Lean progress that led there. */
     escalation?: { from: string; rounds: number };
+    /** The DP7 depth the call was made at, when 1 or more: a hole's local redraft's `planner` call, or a session on a redraft's hole (plan change MM1). Absent: depth 0. */
+    depth?: number;
   };
   /**
    * A task of the ledger (documentation/ledger.md). Written by the orchestrator only: a line

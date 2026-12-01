@@ -332,9 +332,8 @@ export class ProblemLines {
       signal: own,
       ...(o.turn !== undefined ? { turn: o.turn } : {}),
       ...(o.prices !== undefined ? { prices: o.prices } : {}),
-      ...(o.roles !== undefined ? { roleFor: (site: string) => this.roleFor(site) } : {}),
+      ...(o.roles !== undefined ? { roleFor: (site: string, depth: number) => this.roleFor(site, depth) } : {}),
     });
-    const hole = o.roles?.has("hole") === true ? o.roles.use("hole") : undefined;
     // The file a sketch of M12 is checked on: the problem's, or a claim's own small file (a hole's local redraft, DP7).
     const benchOf = async (claimId: string | undefined): Promise<Workbench> => (claimId === undefined || claimId === this.p.claimId ? this.p.workbench : await o.benches.workbenchFor(claimId, false, own));
     const context: ProblemContext = {
@@ -373,6 +372,8 @@ export class ProblemLines {
             // A hole session is a child of the problem (`runChild`): its spend is carved from the problem's ledger and its start and end are
             // journaled. Its result (a submission and a report) is the line's input and not in the journal, so a resume runs it again.
             holeSession: async (request: HoleSessionRequest) => {
+              // The hole role at the session's DP7 depth: a redraft's holes (depth 1 or more) take the role's `deeper` model and settings when it has them (MM1).
+              const hole = o.roles?.has("hole") === true ? o.roles.use("hole", undefined, undefined, request.depth ?? 0) : undefined;
               const ran = await runChild(
                 {
                   kind: "hole",
@@ -503,9 +504,10 @@ export class ProblemLines {
 
   /**
    * The role of a call's site, when the run names that role: the planner's call (`scheduler.planner`) is the planner's, and goes to the escalation
-   * model when the planner has made two refinement rounds in a row without Lean progress and its escalated calls are within their share of the allowance.
+   * model when the planner has made two refinement rounds in a row without Lean progress and its escalated calls are within their share of the allowance;
+   * a call at DP7 depth 1 or more (a hole's local redraft) goes to the planner's `deeper` model when it has one (MM1).
    */
-  private roleFor(site: string): PlannerChoice | undefined {
+  private roleFor(site: string, depth = 0): PlannerChoice | undefined {
     const roles = this.run.o.roles;
     if (roles === undefined || roleOfSite(site) !== "planner" || !roles.has("planner")) return undefined;
     this.escalation ??= new PlannerEscalation(roles, {
@@ -515,7 +517,7 @@ export class ProblemLines {
       spentOn: (model) =>
         this.run.o.journal.projection.modelCallsOfProblem(this.p.problemId).filter((call) => call.site === site && call.model === model).reduce((sum, call) => sum + call.usd, 0),
     });
-    return this.escalation.choose();
+    return this.escalation.choose(depth);
   }
 
   /** `deciding`: the session has not started, so a draw can still be recorded on its `attempt.started`. */

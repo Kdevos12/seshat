@@ -26,7 +26,24 @@ export interface RoleConfig {
   /** `provider/id`, resolved like the run's model. Absent: the run's. */
   model?: string;
   settings?: RoleSettings;
+  /**
+   * The role's calls made at DP7 depth 1 or more (plan change MM1): a hole's local redraft (the `planner` call that drafts it) and the hole sessions of a
+   * redraft's holes. Each part given replaces the role's own for those calls; a part not given is the role's own. Depth 0 keeps the role's own. Only
+   * `planner` and `hole` make such calls.
+   */
+  deeper?: DeeperConfig;
 }
+
+/** `RoleConfig.deeper`: the model and settings of a role's calls at DP7 depth 1 or more. */
+export interface DeeperConfig {
+  /** `provider/id`. Absent: the role's model. */
+  model?: string;
+  /** Absent: the role's settings. Given: these, in place of the role's (not merged key by key). */
+  settings?: RoleSettings;
+}
+
+/** The roles that make calls at DP7 depth 1 or more, and so the only ones that may carry `deeper`. */
+export const DEEPER_ROLES: readonly Role[] = ["planner", "hole"];
 
 /** With `roles.planner`, the model the planner's next calls go to after two refinement rounds with no Lean progress (documentation/scheduler.md, "Refinement rounds"). */
 export interface Escalation {
@@ -65,6 +82,21 @@ export function checkRoles(roles: RolesConfig): string[] {
   const problems: string[] = [];
   const known = new Set<string>([...ROLES, "escalation"]);
   for (const key of Object.keys(roles)) if (!known.has(key)) problems.push(`roles.${key}: unknown role; the roles are ${ROLES.join(", ")} (and escalation, the planner's)`);
+  // A model and settings, where `where` is `roles.ROLE` or `roles.ROLE.deeper`.
+  const checkUse = (where: string, config: { model?: unknown; settings?: unknown }): void => {
+    if (config.model !== undefined && !(typeof config.model === "string" && NAME.test(config.model))) problems.push(`${where}.model ${JSON.stringify(config.model)}: expected provider/id, as harness models lists them`);
+    const settings = config.settings as RoleSettings | undefined;
+    if (settings === undefined) return;
+    if (typeof settings !== "object" || settings === null) {
+      problems.push(`${where}.settings must be an object`);
+      return;
+    }
+    for (const key of Object.keys(settings)) if (!["temperature", "topP", "thinking"].includes(key)) problems.push(`${where}.settings.${key}: unknown setting; they are temperature, topP and thinking`);
+    const { temperature, topP, thinking } = settings;
+    if (temperature !== undefined && !(typeof temperature === "number" && Number.isFinite(temperature) && temperature >= 0 && temperature <= 2)) problems.push(`${where}.settings.temperature must be a number from 0 to 2`);
+    if (topP !== undefined && !(typeof topP === "number" && Number.isFinite(topP) && topP > 0 && topP <= 1)) problems.push(`${where}.settings.topP must be a number above 0 and at most 1`);
+    if (thinking !== undefined && !(THINKING_LEVELS as readonly string[]).includes(thinking)) problems.push(`${where}.settings.thinking must be one of ${THINKING_LEVELS.join(", ")}`);
+  };
   for (const role of ROLES) {
     const config = roles[role];
     if (config === undefined) continue;
@@ -72,14 +104,16 @@ export function checkRoles(roles: RolesConfig): string[] {
       problems.push(`roles.${role} must be an object`);
       continue;
     }
-    if (config.model !== undefined && !(typeof config.model === "string" && NAME.test(config.model))) problems.push(`roles.${role}.model ${JSON.stringify(config.model)}: expected provider/id, as harness models lists them`);
-    const settings = config.settings;
-    if (settings === undefined) continue;
-    for (const key of Object.keys(settings)) if (!["temperature", "topP", "thinking"].includes(key)) problems.push(`roles.${role}.settings.${key}: unknown setting; they are temperature, topP and thinking`);
-    const { temperature, topP, thinking } = settings;
-    if (temperature !== undefined && !(typeof temperature === "number" && Number.isFinite(temperature) && temperature >= 0 && temperature <= 2)) problems.push(`roles.${role}.settings.temperature must be a number from 0 to 2`);
-    if (topP !== undefined && !(typeof topP === "number" && Number.isFinite(topP) && topP > 0 && topP <= 1)) problems.push(`roles.${role}.settings.topP must be a number above 0 and at most 1`);
-    if (thinking !== undefined && !(THINKING_LEVELS as readonly string[]).includes(thinking)) problems.push(`roles.${role}.settings.thinking must be one of ${THINKING_LEVELS.join(", ")}`);
+    for (const key of Object.keys(config)) if (!["model", "settings", "deeper"].includes(key)) problems.push(`roles.${role}.${key}: unknown key; a role has model, settings and deeper`);
+    checkUse(`roles.${role}`, config);
+    const deeper = config.deeper;
+    if (deeper === undefined) continue;
+    if (!DEEPER_ROLES.includes(role)) problems.push(`roles.${role}.deeper: only ${DEEPER_ROLES.join(" and ")} make calls at DP7 depth 1 or more (a hole's local redraft)`);
+    else if (typeof deeper !== "object" || deeper === null) problems.push(`roles.${role}.deeper must be an object: { model?, settings? }`);
+    else {
+      for (const key of Object.keys(deeper)) if (!["model", "settings"].includes(key)) problems.push(`roles.${role}.deeper.${key}: unknown key; deeper has model and settings`);
+      checkUse(`roles.${role}.deeper`, deeper);
+    }
   }
   const escalation = roles.escalation;
   if (escalation !== undefined) {
@@ -96,6 +130,7 @@ export async function resolveRoles(roles: RolesConfig, resolve: (name: string) =
   if (problems.length > 0) throw new RunSetupError(problems.join("; "));
   const named: Array<[string, string]> = [
     ...ROLES.flatMap((role) => (roles[role]?.model !== undefined ? [[`roles.${role}.model`, roles[role]?.model as string] as [string, string]] : [])),
+    ...ROLES.flatMap((role) => (roles[role]?.deeper?.model !== undefined ? [[`roles.${role}.deeper.model`, roles[role]?.deeper?.model as string] as [string, string]] : [])),
     ...(roles.escalation !== undefined ? [["roles.escalation.model", roles.escalation.model] as [string, string]] : []),
   ];
   for (const [where, name] of named) {
@@ -150,10 +185,13 @@ export class RoleBook {
 
   /**
    * The use of `role`, on `model` when given (the escalation's, or the model a line chose for a session), else the role's own model, else the run's;
-   * at `thinking` when given (a line sampled it), else the role's, else the run's.
+   * at `thinking` when given (a line sampled it), else the role's, else the run's. At `depth` 1 or more (DP7's local redraft, plan change MM1), the role's
+   * `deeper` model and settings stand in for its own, each where given; at depth 0, or with no `deeper`, the use is what it always was.
    */
-  use(role: Role, model?: string, thinking?: ThinkingLevel): RoleUse {
-    const config = this.config[role];
+  use(role: Role, model?: string, thinking?: ThinkingLevel, depth = 0): RoleUse {
+    const own = this.config[role];
+    const deeper = depth >= 1 ? own?.deeper : undefined;
+    const config = deeper === undefined ? own : { model: deeper.model ?? own?.model, settings: deeper.settings ?? own?.settings };
     const name = model ?? config?.model ?? this.run.model;
     const settings = config?.settings;
     const thinkingLevel = thinking ?? settings?.thinking ?? this.run.thinkingLevel;
@@ -234,8 +272,11 @@ export class PlannerEscalation {
     return this.rounds;
   }
 
-  /** Called at each planner call, before it is sent. */
-  choose(): PlannerChoice {
+  /**
+   * Called at each planner call, before it is sent. A call at DP7 depth 1 or more (a hole's local redraft) goes to the planner's `deeper` model when it
+   * has one, never to the escalation model; the rounds are counted the same either way.
+   */
+  choose(depth = 0): PlannerChoice {
     // A new round has begun when more blueprints are recorded than at the call before; the progress since that call is what the round before came to.
     const made = this.inputs.rounds();
     if (made > this.seen) {
@@ -244,6 +285,7 @@ export class PlannerEscalation {
       this.last = now;
       this.seen = made;
     }
+    if (depth >= 1 && this.book.config.planner?.deeper !== undefined) return { use: this.book.use("planner", undefined, undefined, depth) };
     const own = this.book.use("planner");
     const escalation = this.book.escalation;
     if (escalation === undefined || this.rounds < ESCALATION_AFTER) return { use: own };
@@ -261,8 +303,11 @@ export function describeRoles(roles: RolesConfig): string {
     ...ROLES.flatMap((role) => {
       const config = roles[role];
       if (config === undefined) return [];
-      const settings = Object.entries(config.settings ?? {}).map(([key, value]) => `${key} ${String(value)}`);
-      return [`${role}${config.model !== undefined ? ` on ${config.model}` : ""}${settings.length > 0 ? ` (${settings.join(", ")})` : ""}`];
+      const said = (use: { model?: string; settings?: RoleSettings }): string => {
+        const settings = Object.entries(use.settings ?? {}).map(([key, value]) => `${key} ${String(value)}`);
+        return `${use.model !== undefined ? ` on ${use.model}` : ""}${settings.length > 0 ? ` (${settings.join(", ")})` : ""}`;
+      };
+      return [`${role}${said(config)}${config.deeper !== undefined ? `, deeper${said(config.deeper)}` : ""}`];
     }),
     ...(roles.escalation !== undefined ? [`escalation to ${roles.escalation.model}${roles.escalation.maxShare !== undefined ? ` (at most ${roles.escalation.maxShare} of the allowance)` : ""}`] : []),
   ].join("; ");

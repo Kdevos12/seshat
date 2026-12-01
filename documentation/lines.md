@@ -317,6 +317,8 @@ is refused before the call is paid for. The provers' sessions are the site `prov
 
 **`reuse`.** A request with `reuse: true` is a pure function of its request: when the journal holds an `ok` call of the same line, problem and site with the same model, system text, prompt and token limit, the recorded answer is returned and nothing is charged or written. A line whose work a process may cut sets it (M12's inner sessions do), so that a resumed process does not pay twice; the prompt must hold what makes a call new, such as the session's number.
 
+**`depth`.** `LlmRequest.depth` (optional, a whole number) is the DP7 depth the call is made at: absent or 0 for the problem's own work, 1 or more for a hole's local redraft (M12's `planner` call that drafts a hole of nesting n is at depth n, [scheduler.md](scheduler.md#local-recursion-on-a-hard-hole-dp7)). It is not sent to the model and not part of the request blob; a role's `deeper` model and settings serve it at 1 or more, and `model_call.finished` records it then (plan change MM1, [models-setup.md](models-setup.md#roles-a-model-and-settings-for-each-place-a-model-is-called-ca15-ca23)). `HoleSessionRequest.depth` is the same for a hole session: 1 or more for a session on a hole of a redraft (its nesting less one).
+
 **`completeJson`.** `completeJson<T>(problem.llm, {system?, prompt, schema, site?, ...})` is for every
 one-shot call whose answer a program reads. `schema` is a `JsonSchema` of `@seshat/registry`, the subset
 manifests use; the call adds it to the prompt, so the prompt describes the content and not the

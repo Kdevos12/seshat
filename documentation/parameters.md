@@ -26,7 +26,7 @@ The model of the run and how it is asked.
 | `thinkingLevel` | off \| minimal \| low \| medium \| high \| xhigh \| max | medium | - | The reasoning effort asked of the model for every session (a family that ignores a setting is told so by the host profile). | `--thinking` | - | m0-loop.md#Commands | `reasoning.test.ts` | stable | basic |
 | `cacheRetention` | none \| short \| long | absent (the provider's own default) | - | The prompt cache retention asked of the provider with every request of a session. | `--cache-retention` | - | m0-loop.md#Prices | `packet.test.ts` | stable | advanced |
 | `consult` | { model: provider/id, maxCalls?: integer, maxOutputTokens?: integer } | absent (off; in no defaults set and no arm) | - | The tool `consult(question)` for the outer provers: one question to another model, its answer is advice in the prover's context and never a status (beta, Ruling 39). | `--consult` `--consult-calls` `--consult-tokens` | neither (solve passes the flags through) | models-setup.md#Consult: advice from another model (beta) | `consult.test.ts` | beta | advanced |
-| `roles` | { prover?, planner?, hole?, verifier?, consult?: { model?, settings? }, escalation?: { model, maxShare } } | absent (every role has the run's model and settings) | - | A model, and sampling settings (temperature, topP, thinking), for each place the harness calls a model from; each call is charged at its own model's price. | `--role` `--role-setting` | neither (solve passes the flags through; the arm solve-v2-long of solve-defaults sets roles.hole.settings.thinking to off) | models-setup.md#Roles: a model and settings for each place a model is called (CA15, CA23) | `roles.test.ts` | stable | advanced |
+| `roles` | { prover?, planner?, hole?, verifier?, consult?: { model?, settings?, deeper? }, escalation?: { model, maxShare } } | absent (every role has the run's model and settings) | - | A model, and sampling settings (temperature, topP, thinking), for each place the harness calls a model from; each call is charged at its own model's price. | `--role` `--role-setting` | neither (solve passes the flags through; the arm solve-v2-long of solve-defaults sets roles.hole.settings.thinking to off) | models-setup.md#Roles: a model and settings for each place a model is called (CA15, CA23) | `roles.test.ts` | stable | advanced |
 
 `consult`:
 
@@ -38,6 +38,7 @@ The model of the run and how it is asked.
 
 - prover, planner, hole, verifier, consult (role): { model, settings: { temperature, topP, thinking } }; flags --role ROLE=MODEL, --role-setting ROLE.KEY=VALUE
 - escalation (role): { model, maxShare }, the planner's next model after two rounds without Lean progress; --role escalation=MODEL, --role-setting escalation.maxShare=X
+- deeper (planner and hole only): { model?, settings? }, the role's model and settings for its calls at DP7 depth 1 or more (a hole's local redraft and the sessions on the redraft's holes); settings file only (plan change MM1)
 
 ### budget
 
