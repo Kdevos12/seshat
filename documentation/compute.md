@@ -258,9 +258,9 @@ The release also ships clarabel 0.11.1, which is not in the set: its solver stop
 WebAssembly error ("null function or function signature mismatch"). Nothing of the harness imports it; line M10's
 sums of squares use numpy's `eigh` and `lstsq` instead ([classical.md](classical.md#the-certificate-stage-plan-change-cx4)).
 
-Not verified: the archive's name and its layout are those of Pyodide's earlier releases; the
-versions above were read from the lock file of the npm package `pyodide@314.0.7`. No interpreter
-of this release has been started from the harness (see "Not done yet").
+The release archive's layout and the package versions above have been checked against a real
+copy of Pyodide 314.0.7 on Linux, from which the harness starts an interpreter in about three
+seconds.
 
 ### Settings
 
@@ -345,11 +345,11 @@ first-cases code run by a `python3` when the machine has one.
 
 ## Not done yet
 
-- `compute.python` has never run against the real Pyodide: its contract, its health on Linux, macOS
-  and Windows, and the time Pyodide and its packages take to load. To check there besides: that
-  loading a package (scipy, sympy) still works with every module of Pyodide's refused and removed
-  from `sys.modules` (a late import of Pyodide's that the guard does not recognise as Pyodide's would
-  be refused), that Pyodide reads the orphan watch's interrupt buffer (`setInterruptBuffer`), and
+- `compute.python` has run against the real Pyodide on Linux only: its health, and its contract
+  before the Gröbner and numpy cases took their present form (the two cases as they are now have not
+  run there). Not checked on macOS or Windows. Loading sympy and python-sat works with every module of
+  Pyodide's refused. Still to check: that Pyodide reads the orphan watch's interrupt buffer
+  (`setInterruptBuffer`), and
   whether the process runs with `--disallow-code-generation-from-strings`, which would close the
   `Function("...")` route the seal now only narrows. CI runs only the fast checks
   (`.github/workflows/check.yml`); the plan's acceptance asks for health and contract on the three
