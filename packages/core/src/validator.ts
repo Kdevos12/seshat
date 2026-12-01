@@ -62,7 +62,9 @@ const FORBIDDEN_TOKENS = [
   "sorry", "admit", "axiom", "native_decide", "ofReduceBool", "ofReduceNat", "trustCompiler",
   "implemented_by", "extern", "unsafe", "debug", "skipKernelTC",
   // Decision procedures whose proof trusts compiled code (`Lean.ofReduceBool`): `bv_decide` and `bv_check`, and `decide +native` or
-  // `decide (config := { native := true })`, which is `native_decide` by another name. `decide +kernel` stays allowed: the kernel checks it (VL9).
+  // `decide (config := { native := true })`, which is `native_decide` by another name. A configuration written without the field name
+  // (an anonymous constructor) gets past this list: `#print axioms` refuses it, as it refuses every proof over `Lean.ofReduceBool`.
+  // `decide +kernel` stays allowed: the kernel checks it (VL9).
   "bv_decide", "bv_check", "native",
   // A `partial def` compiles to an opaque constant over an `_unsafe_rec`, which the certifier refuses: the first real runs paid for
   // four proofs that passed the fast check and failed there (2026-11-12).

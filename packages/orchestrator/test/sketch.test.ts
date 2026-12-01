@@ -252,8 +252,12 @@ describe("a person's Lean sketch (plan change VL6)", () => {
 
   it("is refused by a run whose problem it does not end in, or that has no M12 blueprints to read it, before anything is written", async () => {
     await assert.rejects(demoRun({ responses: [], leanSketch: LEAN_SKETCH }), (e: unknown) => e instanceof RunSetupError && /line M12 with its option blueprints/.test(e.message));
+    const m12 = { lines: { M12: createM12Line() }, config: { lines: ["M12"], lineOptions: { M12: { blueprints: true } } } };
+    // Read under the problem's header, as M12 reads it: the demo problem does not import Mathlib, so a sketch that does is refused now, not in the run.
+    await assert.rejects(demoRun({ responses: [], leanSketch: LEAN_SKETCH, ...m12 }), (e: unknown) => e instanceof RunSetupError && /the Lean sketch: .*'import' is not allowed/.test(e.message));
+    const underHeader = LEAN_SKETCH.replace("import Mathlib\n", "");
     await assert.rejects(
-      demoRun({ responses: [], leanSketch: LEAN_SKETCH.replace("theorem my_target (n : ℕ) : n + 0 = n", "theorem my_target (n : ℕ) : 0 + n = n"), lines: { M12: createM12Line() }, config: { lines: ["M12"], lineOptions: { M12: { blueprints: true } } } }),
+      demoRun({ responses: [], leanSketch: underHeader.replace("theorem my_target (n : ℕ) : n + 0 = n", "theorem my_target (n : ℕ) : 0 + n = n"), ...m12 }),
       (e: unknown) => e instanceof RunSetupError && /the Lean sketch: its last declaration, my_target/.test(e.message),
     );
   });

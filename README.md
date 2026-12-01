@@ -298,6 +298,7 @@ flowchart TB
   llm -.->|"if asked"| narrative
   narrative -.->|"marked model-written"| account
   solve -->|"one-problem index,<br/>student config"| orchestrator
+  solve -->|"a person's Lean sketch<br/>(--sketch FILE.lean): its holes"| m12
   solve -->|"prose"| signature
   solve -->|"defaults v2"| hotloop
   journal -->|"a finished run"| consolidate

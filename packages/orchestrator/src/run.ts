@@ -825,7 +825,15 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     if (o.sketch !== undefined) throw new RunSetupError("a run takes one sketch: a text sketch or a Lean sketch, not both");
     if (o.problems.length !== 1) throw new RunSetupError(`a sketch is for one problem, and this run has ${o.problems.length}: --sketch goes with a single statement`);
     if (!enabled.lines.some((entry) => entry.line.id === "M12" && entry.options.blueprints === true)) throw new RunSetupError("a Lean sketch is read by line M12 with its option blueprints: enable them");
-    const read = leanSketchFor(o.leanSketch, (o.problems[0] as ProblemEntry).statement);
+    // Read under the problem's header, as M12 reads it; a file that does not load is the problem's own error, reported when it runs.
+    const entry = o.problems[0] as ProblemEntry;
+    let header: string | undefined;
+    try {
+      header = loadProblem(o.checkout, entry).sketch.prefix;
+    } catch {
+      header = undefined;
+    }
+    const read = leanSketchFor(o.leanSketch, entry.statement, header);
     if ("problem" in read) throw new RunSetupError(`the Lean sketch: ${read.problem}`);
   }
   const proverRoleModel = config.roles?.prover?.model;

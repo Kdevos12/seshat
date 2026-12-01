@@ -177,7 +177,7 @@ export const DOMAIN_TACTICS: Readonly<Record<Domain, readonly string[]>> = {
   finite: ["decide", "simp", "omega", "grind"],
   polynomial_identity: ["ring", "grind", "norm_num", "simp", "nlinarith", "polyrith"],
   nonlinear_arith: ["nlinarith", "positivity", "linarith", "norm_num", "grind", "polyrith"],
-  bitvector: ["bv_decide", "omega", "decide", "simp"],
+  bitvector: ["omega", "decide", "simp"],
   propositional: ["simp", "aesop", "grind", "decide"],
   first_order: ["aesop", "grind", "simp", "hammer", "canonical", "exact?"],
   general: ["simp", "aesop", "grind", "norm_num", "exact?", "hammer", "canonical"],
