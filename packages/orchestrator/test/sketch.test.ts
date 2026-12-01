@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { HarnessEvent } from "@seshat/core";
+import { BlobStore, type HarnessEvent, readEvents } from "@seshat/core";
 import { MAX_SKETCH_CHARS, screenSketch } from "@seshat/memory";
-import { createM12Line, plannerPrompt } from "@seshat/scheduler";
-import { RunSetupError, solve, type SolveOptions } from "../src/index.ts";
-import { readSketchFile, sketchBriefing } from "../src/sketch.ts";
+import { createM12Line, HUMAN_SKETCH_ATTEMPT, LEAN_SKETCH_KIND, type LeanSketchRecord, MAX_LEAN_SKETCH_CHARS, plannerPrompt, SKETCH_KIND, type SketchRecord } from "@seshat/scheduler";
+import { RunSetupError, solve, SolveInputError, type SolveOptions } from "../src/index.ts";
+import { isLeanSketchPath, readLeanSketchFile, readSketchFile, sketchBriefing } from "../src/sketch.ts";
 import { BP_AUX, BP_PROOF, blueprintAnswer } from "./blueprint-helpers.ts";
+import { m12Answer } from "./m12-helpers.ts";
 import { certifier, sessionPromptOf } from "./resume-helpers.ts";
 import { certifyingRegistry, check, DemoLean, demoRun, fauxModels, ofType, say, tempDir } from "./m0-helpers.ts";
 
@@ -131,5 +132,143 @@ describe("a person's sketch (CA14)", () => {
     const node = sketchNodes((await import("@seshat/core")).readEvents(join(run.dir, "journal.jsonl")))[0];
     assert.equal(node?.actor, "human:alice");
     assert.equal(run.result?.problems[0]?.outcome, "proved");
+  });
+});
+
+/** A person's Lean sketch (plan change VL6): five `aux_` lemmas left to `sorry`, in signature form, and the target, proved from them. */
+const LEAN_SKETCH = `import Mathlib
+
+/-- The first step. -/
+lemma aux_a (n : ℕ) : 0 + n = n := by
+  sorry
+
+lemma aux_b (n : ℕ) : n + 0 = 0 + n := by
+  sorry
+
+-- uses: aux_a
+lemma aux_c (n : ℕ) : n * 1 = n := by
+  sorry
+
+lemma aux_d (n : ℕ) : 1 * n = n := by
+  sorry
+
+lemma aux_e (n : ℕ) : n - 0 = n := by
+  sorry
+
+theorem my_target (n : ℕ) : n + 0 = n := by
+  exact main_ok aux_a aux_b aux_c aux_d aux_e
+`;
+
+/** The simulated Lean of the Lean sketch: M12's (a sketch with `main_ok` checks with its holes open, its link lemma holds), and `trivial_proof` proves the target. */
+const leanSketchAnswer = (code: string) => (code.includes("exact trivial_proof") ? {} : m12Answer(code));
+
+function leanSketchSolve(leanSketch: string, faux: { setResponses: (r: never[]) => void }, rest: Pick<SolveOptions, "models" | "model">, confirmed: { asked: number }): SolveOptions {
+  faux.setResponses([check("exact trivial_proof")] as never[]);
+  const c = certifier();
+  const lean = new DemoLean(leanSketchAnswer);
+  return {
+    statement: "(n : ℕ) : n + 0 = n",
+    dir: join(tempDir("vl6-"), "run"),
+    ...rest,
+    maxUsd: 2,
+    user: "alice",
+    leanSketch,
+    // No hole session in these tests: the blueprint, its check and its link lemma are what they look at.
+    base: { lineOptions: { M12: { maxInnerTasks: 0 } } },
+    registry: certifyingRegistry(c.certifier)(lean),
+    certifier: c.certifier,
+    checker: lean,
+    confirm: async () => {
+      confirmed.asked++;
+      return true;
+    },
+  };
+}
+
+describe("a person's Lean sketch (plan change VL6)", () => {
+  it("is registered as the first blueprint, healthy, with its five holes, its link lemma checked by Lean, under the person's name", { timeout: 60000 }, async () => {
+    const { models, faux, name } = fauxModels();
+    const confirmed = { asked: 0 };
+    const run = await solve(leanSketchSolve(LEAN_SKETCH, faux, { models, model: name }, confirmed));
+    assert.equal(run.state, "ran");
+    assert.deepEqual(run.config?.lines?.includes("M12"), true, "the Lean sketch brings line M12");
+    assert.equal(run.config?.lineOptions?.M12?.blueprints, true);
+    assert.match(run.signature.notes.join("\n"), /your Lean sketch ends in this statement and has 5 hole\(s\) \(aux_a, aux_b, aux_c, aux_d, aux_e\)/);
+    const events = readEvents(join(run.dir, "journal.jsonl"));
+    const given = ofType(events, "node.recorded").filter((e) => e.data.kind === LEAN_SKETCH_KIND);
+    assert.equal(given.length, 1, "journaled once");
+    assert.equal(given[0]?.actor, "human:alice");
+    const data = given[0]?.data.data as unknown as LeanSketchRecord;
+    assert.equal(data.by, "alice");
+    assert.equal(new BlobStore(join(run.dir, "blobs")).get(data.file), LEAN_SKETCH, "the file is a blob, as given");
+    const [problem] = ofType(events, "problem.registered");
+    assert.equal(given[0]?.data.claimId, problem?.data.claimId);
+    // The record M12 made of it: the first blueprint, healthy, five holes, registered, from a person.
+    const sketches = ofType(events, "node.recorded").filter((e) => e.data.kind === SKETCH_KIND);
+    assert.equal(sketches.length, 1);
+    const record = sketches[0]?.data.data as unknown as SketchRecord;
+    assert.equal(record.human, true);
+    assert.equal(record.by, "alice");
+    assert.equal(record.file, data.file);
+    assert.equal(record.attemptId, HUMAN_SKETCH_ATTEMPT);
+    assert.equal(record.healthy, true);
+    assert.equal(record.blueprint, true);
+    assert.deepEqual(record.names, ["aux_a", "aux_b", "aux_c", "aux_d", "aux_e"]);
+    assert.deepEqual(record.uses?.[2], ["aux_a"]);
+    const registered = ofType(events, "node.updated").find((e) => e.data.nodeId === sketches[0]?.data.nodeId && (e.data.patch as { registered?: boolean }).registered === true);
+    const holes = (registered?.data.patch as { holes?: string[] } | undefined)?.holes ?? [];
+    assert.equal(holes.length, 5, "five holes, five claims");
+    // Its link lemma: the problem's claim decomposes into the five holes, and Lean checked it, before the first outer session.
+    const edgeId = (registered?.data.patch as { edgeId?: string }).edgeId;
+    const checked = ofType(events, "edge.status_changed").find((e) => e.data.edgeId === edgeId && e.data.to === "lean_checked");
+    assert.ok(checked !== undefined, "the link lemma is checked by Lean");
+    assert.ok(events.indexOf(checked as HarnessEvent) < events.findIndex((e) => e.type === "attempt.started"), "before the first outer session");
+    // Every hole is open: only Lean, through validate, changes that.
+    for (const id of holes) assert.equal(ofType(events, "claim.created").find((c) => c.data.claimId === id)?.data.status, "open");
+    assert.equal(ofType(events, "model_call.finished").filter((m) => m.data.site === "scheduler.planner").length, 0, "no model wrote it");
+    assert.equal(run.result?.problems[0]?.outcome, "proved");
+    assert.equal(confirmed.asked, 1);
+  });
+
+  it("is refused before any spend when its last declaration is not the signed target, or when it is no blueprint", async () => {
+    const wrong = LEAN_SKETCH.replace("theorem my_target (n : ℕ) : n + 0 = n", "theorem my_target (n : ℕ) : 0 + n = n");
+    const cases: Array<[string, RegExp]> = [
+      [wrong, /its last declaration, my_target, states `\(n : ℕ\) : 0 \+ n = n`, which is not the signed statement `\(n : ℕ\) : n \+ 0 = n`/],
+      [LEAN_SKETCH.replace("exact main_ok aux_a aux_b aux_c aux_d aux_e", "sorry"), /it is not a blueprint: the main proof has a sorry of its own/],
+      [LEAN_SKETCH.replace("lemma aux_e (n : ℕ) : n - 0 = n := by\n  sorry", "lemma aux_e (n : ℕ) : n - 0 = n := by\n  native_decide"), /the validator refuses it: aux: 'native_decide' is not allowed/],
+      [`${LEAN_SKETCH}\ndef aux_after : ℕ := 1\n`, /its last declaration is not a theorem: a Lean sketch ends in the target/],
+    ];
+    for (const [text, why] of cases) {
+      const { models, faux, name } = fauxModels();
+      const confirmed = { asked: 0 };
+      const o = leanSketchSolve(text, faux, { models, model: name }, confirmed);
+      await assert.rejects(solve(o), (e: unknown) => e instanceof SolveInputError && why.test(e.message) && /nothing was spent/.test(e.message));
+      assert.equal(confirmed.asked, 0, "the signature is not even asked");
+      assert.equal(faux.getPendingResponseCount(), 1, "no model call");
+      assert.equal(existsSync(join(o.dir, "journal.jsonl")), false, "no run");
+    }
+  });
+
+  it("is refused by a run whose problem it does not end in, or that has no M12 blueprints to read it, before anything is written", async () => {
+    await assert.rejects(demoRun({ responses: [], leanSketch: LEAN_SKETCH }), (e: unknown) => e instanceof RunSetupError && /line M12 with its option blueprints/.test(e.message));
+    await assert.rejects(
+      demoRun({ responses: [], leanSketch: LEAN_SKETCH.replace("theorem my_target (n : ℕ) : n + 0 = n", "theorem my_target (n : ℕ) : 0 + n = n"), lines: { M12: createM12Line() }, config: { lines: ["M12"], lineOptions: { M12: { blueprints: true } } } }),
+      (e: unknown) => e instanceof RunSetupError && /the Lean sketch: its last declaration, my_target/.test(e.message),
+    );
+  });
+
+  it("is told apart from a text sketch by its extension: a text file keeps today's meaning, whatever it holds", () => {
+    const dir = tempDir();
+    assert.equal(isLeanSketchPath("blueprint.lean"), true);
+    assert.equal(isLeanSketchPath("NOTES.LEAN"), true);
+    for (const path of ["notes.txt", "notes.md", "lean", "sketch.lean.txt"]) assert.equal(isLeanSketchPath(path), false, path);
+    writeFileSync(join(dir, "notes.txt"), LEAN_SKETCH);
+    assert.equal(readSketchFile(join(dir, "notes.txt")), LEAN_SKETCH, "Lean text in a .txt file is a text sketch");
+    writeFileSync(join(dir, "b.lean"), LEAN_SKETCH);
+    assert.equal(readLeanSketchFile(join(dir, "b.lean")), LEAN_SKETCH);
+    writeFileSync(join(dir, "empty.lean"), " \n");
+    assert.throws(() => readLeanSketchFile(join(dir, "empty.lean")), (e: unknown) => e instanceof RunSetupError && /empty/.test(e.message));
+    writeFileSync(join(dir, "long.lean"), "x".repeat(MAX_LEAN_SKETCH_CHARS + 1));
+    assert.throws(() => readLeanSketchFile(join(dir, "long.lean")), (e: unknown) => e instanceof RunSetupError && /the limit for a Lean sketch is 200000/.test(e.message));
   });
 });

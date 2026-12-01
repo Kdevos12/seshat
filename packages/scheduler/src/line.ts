@@ -11,14 +11,14 @@ import {
 } from "@seshat/lines";
 import { GivenClause, type Clause } from "./kernel.ts";
 import { boundHistory, cutHeader, escapeRegExp, hasHole, readWork, stubsRegion, stubOf, type Dependency } from "./hole-work.ts";
-import { type BaseDepths, BLUEPRINT_FORMAT, blueprintNotice, contextFor, dependencyOrder, dropHeaderImports, headerWithContext, linkProof, readSketch, type ReadOptions, type SketchReading } from "./holes.ts";
+import { type BaseDepths, BLUEPRINT_FORMAT, blueprintNotice, contextFor, dependencyOrder, dropHeaderImports, headerWithContext, linkProof, readLeanSketch, readSketch, type ReadOptions, type SketchReading } from "./holes.ts";
 import { leafPrice, priceBook, taskWeight } from "./pricing.ts";
 import { ProofNumbers, type PnClaim, type PnGroup } from "./proofnumbers.ts";
 import { cutFailures } from "./repair.ts";
 import { defsProblems, haveSteps, liftHaves, type Lift, restatedStep } from "./lift.ts";
 import { draftPrompt, holeStepSection, PLANNER_CALL_SHARE, PLANNER_ERRORS, PLANNER_ERROR_CHARS, plannerPrompt, type PlannerHole, SITE_PLANNER } from "./refine.ts";
 import {
-  asRecord, isRefinement, PREFLIGHT_KIND, type PreflightRecord, REFINE_STOP_KIND, type RefineStopRecord, SESSION_KIND, type SessionRecord, SKETCH_KIND, type SketchRecord, SUBSUMPTION_KIND, type SubsumptionRecord,
+  asRecord, HUMAN_SKETCH_ATTEMPT, isRefinement, LEAN_SKETCH_KIND, type LeanSketchRecord, PREFLIGHT_KIND, type PreflightRecord, REFINE_STOP_KIND, type RefineStopRecord, SESSION_KIND, type SessionRecord, SKETCH_KIND, type SketchRecord, SUBSUMPTION_KIND, type SubsumptionRecord,
 } from "./records.ts";
 import { backwardSubsume, forwardSubsume, isLinkLemma, type SubsumeOptions } from "./subsume.ts";
 
@@ -1094,10 +1094,49 @@ export function createM12Line(): Line {
     ensureTasks(problem, s);
   }
 
-  /** `begin`, then the draft from the informal proof when `longProof` asks for it (before the first outer session; a resumed run that has its records does not draft again). */
+  /**
+   * `begin`, then a person's Lean sketch when the run has one (VL6), else the draft from the informal proof when `longProof` asks for it (before the first outer
+   * session; a resumed run that has its records does not read or draft again: a problem with a sketch record is left alone).
+   */
   async function beginDrafting(problem: ProblemContext): Promise<void> {
     await begin(problem);
+    if (works.has(keyOf(problem))) await soft(problem, "the person's Lean sketch", () => personSketch(problem, works.get(keyOf(problem)) as Work, settings(problem.options)));
     if (works.has(keyOf(problem))) await soft(problem, "the draft blueprint", async () => void (await draft(problem, settings(problem.options))));
+  }
+
+  /**
+   * A person's Lean sketch (plan change VL6, `harness solve --sketch FILE.lean`): the file the run journaled as a `lean_sketch` node of the problem's claim is read
+   * (`readLeanSketch`, the validator's screen first), its last declaration compared with the claim's statement (the signed one: a sketch of another target is
+   * recorded as refused and never registered), checked once through `checkSketch` with only its holes open, recorded as the problem's first blueprint (an
+   * `m12_sketch` with `human: true`, the person's name and the file's blob), and registered at once: Lean checks its link lemma, and its holes get their
+   * pre-flight and their tasks like any blueprint's. No model call. Made once: a problem that has a sketch record is left alone. A hole stays `open` until Lean
+   * proves it through `validate`.
+   */
+  async function personSketch(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
+    if (!s.subgoals || problem.checkSketch === undefined || allSketchRecords(problem).length > 0) return;
+    const given = problem.memory
+      .nodes(LEAN_SKETCH_KIND, { claimId: problem.claimId })
+      .map((node) => asRecord<LeanSketchRecord>(node.data))
+      .filter((record) => record.problemId === problem.problemId)
+      .at(-1);
+    const text = given === undefined ? undefined : problem.memory.blobs.get(given.file);
+    const target = problem.memory.claim(problem.claimId);
+    if (given === undefined || text === undefined || target === undefined) return;
+    const extra: Partial<SketchRecord> = { human: true, by: given.by, file: given.file };
+    const refused = (why: string): SketchRecord => sketchRecordOf(problem, s, HUMAN_SKETCH_ATTEMPT, { aux: "", proof: "" }, { holes: [], others: [], problem: why }, undefined, extra);
+    const read = readLeanSketch(text, work.header);
+    let record: SketchRecord;
+    if ("problem" in read) record = refused(`the person's Lean sketch: ${read.problem}`);
+    else if (statementIdV0(read.target.statement) !== statementIdV0(target.statement)) record = refused(`the person's Lean sketch ends in ${read.target.name}, which does not state the signed target`);
+    else {
+      const reading = readSketch(read.submission, readOptions(s, target.statement));
+      const report = reading.holes.length === 0 ? undefined : await problem.checkSketch(read.submission);
+      record = sketchRecordOf(problem, s, HUMAN_SKETCH_ATTEMPT, read.submission, reading, report, extra);
+    }
+    problem.memory.recordNode({ kind: SKETCH_KIND, claimId: problem.claimId, data: { ...record } });
+    problem.log(`the Lean sketch of ${given.by}: ${describeBlueprint(record)}`);
+    await registerAll(problem, work, s);
+    ensureTasks(problem, s);
   }
 
   /** The price, the value and the proof numbers behind a choice, and the choice. */

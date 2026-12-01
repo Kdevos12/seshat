@@ -343,7 +343,7 @@ One table for every flag of `harness` (the keys of `CLI_OPTIONS` in `cli-options
 | `--lean` | solve, campaign | the statement is Lean | Do not guess: the statement is Lean (not with --prose). |
 | `--prose` | solve, campaign | the statement is prose | Do not guess: the statement is prose, to be formalized (not with --lean). |
 | `--no-check` | solve, campaign | skip the check of the statement | Do not check the statement with Lean before the signature. |
-| `--sketch` | solve, campaign | RunOptions.sketch | A text file (at most 20000 characters) with your own proof or hint, journaled as a hint under your name. |
+| `--sketch` | solve, campaign | RunOptions.sketch, RunOptions.leanSketch | A text file (at most 20000 characters) with your own proof or hint, journaled as a hint under your name; a file whose name ends in `.lean` is a Lean sketch (at most 200000 characters) ending in the signed statement, which line M12 (with `blueprints`, added) makes the first blueprint (VL6). |
 | `--external-agent` | solve, campaign | RunConfig.externalAgent | NAME: hand a hole too hard at the local redraft's limit to this coding agent (claude-code, codex, opencode, agy, pi, gemini, hermes, goose); needs longProof and M12 blueprints. |
 | `--external-agent-config` | solve, campaign | RunConfig.externalAgent | A JSON file of the agent's settings and caps (documentation/scheduler.md, "An external coding agent at the maximum depth"); goes with --external-agent. |
 | `--lean-search` | run, solve, campaign | RunConfig.leanSearch | Search Lean declarations after a check that did not accept the file. |

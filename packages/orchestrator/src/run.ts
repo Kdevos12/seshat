@@ -33,7 +33,7 @@ import { CARD_NOTES_CHARS, frontier as frontierOf, frontierGrowth, type Frontier
 import { maskedCount } from "./mask.ts";
 import { LEAN_SEARCH, LeanSearchPush, PRIVATE_REASON, RegistryLeanSearch } from "@seshat/lean-search";
 import { LEAN_CERTIFY, messageOf, pricesHash, RegistryLeanCertifier, RegistryLeanChecker, type Registry } from "@seshat/registry";
-import { type GateSettings, gateSettings, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
+import { type GateSettings, gateSettings, leanSketchFor, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
 import { type Grant, markOf, NO_MARK, recordedRounds, Rotation } from "./rounds.ts";
 import { Breakpoints } from "./breakpoints.ts";
 import { BudgetGate } from "./budget-gate.ts";
@@ -85,7 +85,7 @@ import { docstringOf, LIT_SEARCH } from "@seshat/lit";
 import { checkIntake, type IntakeConfig, INTAKE_P_SUCCESS, intakeStep, recordConsent } from "./intake.ts";
 import { checkConsult, type ConsultConfig } from "./consult.ts";
 import { describeRoles, RoleBook, roleWarnings, type RolesConfig, resolveRoles } from "./roles.ts";
-import { recordSketch, sketchProblem } from "./sketch.ts";
+import { recordLeanSketch, recordSketch, sketchProblem } from "./sketch.ts";
 import { checkTools, COMPUTE_TOOLS, computeFallbacks, pinTools, toolName } from "./tools.ts";
 import { fileStatement } from "./solve-tools.ts";
 import { computeFirstCases } from "./first-cases.ts";
@@ -451,6 +451,13 @@ export interface RunOptions {
    */
   sketch?: string;
   /**
+   * A person's Lean sketch (`harness solve --sketch FILE.lean`, plan change VL6, documentation/human.md, "A person's Lean sketch"): the file's text, for a run of one
+   * problem with line M12 and its option `blueprints`. Its last declaration must state the problem's statement (the signed one), or the run is refused before
+   * anything is written. It is journaled once, when the problem is registered, as a `lean_sketch` node written by `human:NAME` with the file as a blob, and M12
+   * makes it the problem's first blueprint. It changes no status. Ignored by a resume, which finds it in the journal.
+   */
+  leanSketch?: string;
+  /**
    * Test lemmas the caller already ran for a problem's statement, by problem id (`harness solve` runs them to show them before the signature):
    * the intake step records them and does not run them again.
    */
@@ -810,6 +817,14 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     const flaw = sketchProblem(o.sketch);
     if (flaw !== undefined) throw new RunSetupError(flaw);
     if (o.problems.length !== 1) throw new RunSetupError(`a sketch is for one problem, and this run has ${o.problems.length}: --sketch goes with a single statement`);
+  }
+  // A person's Lean sketch (VL6): refused before anything is written when it does not read, does not end in the problem's statement, or has no line to read it.
+  if (o.leanSketch !== undefined && resume === undefined) {
+    if (o.sketch !== undefined) throw new RunSetupError("a run takes one sketch: a text sketch or a Lean sketch, not both");
+    if (o.problems.length !== 1) throw new RunSetupError(`a sketch is for one problem, and this run has ${o.problems.length}: --sketch goes with a single statement`);
+    if (!enabled.lines.some((entry) => entry.line.id === "M12" && entry.options.blueprints === true)) throw new RunSetupError("a Lean sketch is read by line M12 with its option blueprints: enable them");
+    const read = leanSketchFor(o.leanSketch, (o.problems[0] as ProblemEntry).statement);
+    if ("problem" in read) throw new RunSetupError(`the Lean sketch: ${read.problem}`);
   }
   const proverRoleModel = config.roles?.prover?.model;
   const proverModel = proverRoleModel === undefined || proverRoleModel === config.model ? model : await resolveModel(o.models, proverRoleModel);
@@ -1436,6 +1451,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       );
       // The person's sketch, once, as a hint of the claim (never a status); the first briefing and the planner read it from the journal.
       if (o.sketch !== undefined) recordSketch(journal, { ...(o.user !== undefined ? { by: o.user } : {}), claimId, text: o.sketch });
+      // A person's Lean sketch, once, as a file of the claim (VL6); M12 makes it the first blueprint before the first outer session.
+      if (o.leanSketch !== undefined) recordLeanSketch(journal, blobs, { ...(o.user !== undefined ? { by: o.user } : {}), claimId, problemId: entry.id, text: o.leanSketch });
     }
     const finish = (outcome: ProblemOutcome, reason?: string, proof?: string): ProblemResult => {
       const durationMs = Math.round(performance.now() - started);

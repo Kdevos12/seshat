@@ -13,7 +13,7 @@ import { watchProgress } from "./progress.ts";
 import { type CeilingEstimate, estimateFor, estimateLine, type Measured, measuredSessions } from "./estimate.ts";
 import { COMPUTE_TOOLS } from "./tools.ts";
 import { chooseModel, MIN_CONTEXT_WINDOW, hostComputeTool, LEAN_LSP_TOOL, DEFAULT_DEFAULTS, DEFAULTS_NAMES, type DefaultsName, describeSet, SEARCH_CAPABILITY, SOLVE_SWITCHES, STUDENT_DEFAULT_MAX_USD, studentLines } from "./student.ts";
-import { readSketchFile } from "./sketch.ts";
+import { isLeanSketchPath, readLeanSketchFile, readSketchFile } from "./sketch.ts";
 import { personName } from "./team.ts";
 import { resumeBench, type RunConfig, type RunOptions } from "./run.ts";
 import type { CampaignConfig } from "./campaign-config.ts";
@@ -55,7 +55,10 @@ export interface SolveFlags extends DoctorFlags {
   consult?: NonNullable<RunConfig["consult"]>;
   /** `--external-agent NAME` with `--external-agent-config FILE` (plan change EA3): `RunConfig.externalAgent` on top of the defaults set (it is in none of them). */
   externalAgent?: NonNullable<RunConfig["externalAgent"]>;
-  /** `--sketch FILE` (CA14): a person's informal proof or hint, read from the file (at most 20 000 characters); journaled once as a hint under the person's name. */
+  /**
+   * `--sketch FILE` (CA14): a person's informal proof or hint, read from the file (at most 20 000 characters); journaled once as a hint under the person's name.
+   * A file whose name ends in `.lean` is a Lean sketch instead (plan change VL6): a blueprint ending in the target, which line M12 makes the first blueprint.
+   */
   sketch?: string;
   /** `--role ROLE=MODEL`, `--role-setting ROLE.KEY=VALUE` (CA15, CA23): `RunConfig.roles` on top of the defaults set (it is in none of them). */
   roles?: NonNullable<RunConfig["roles"]>;
@@ -377,7 +380,9 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
   }
   const statement = readStatement(argument, flags);
   // Read and checked before anything is spent: a file that is missing, empty or too long is a setup error.
-  const sketch = flags.sketch !== undefined ? readSketchFile(flags.sketch) : undefined;
+  // A file whose name ends in `.lean` is a Lean sketch (VL6), read as a blueprint once the statement is known; any other file is a text sketch, as it always was.
+  const leanSketch = flags.sketch !== undefined && isLeanSketchPath(flags.sketch) ? readLeanSketchFile(flags.sketch) : undefined;
+  const sketch = flags.sketch !== undefined && leanSketch === undefined ? readSketchFile(flags.sketch) : undefined;
   const maxUsd = flags.max ?? STUDENT_DEFAULT_MAX_USD;
   const user = personName(flags.as);
 
@@ -479,6 +484,7 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
       header: DEFAULT_HEADER,
       checker: new RegistryLeanChecker(checkerRegistry, { actor: "orchestrator" }),
       ...(sketch !== undefined ? { sketch } : {}),
+      ...(leanSketch !== undefined ? { leanSketch } : {}),
       ...(turnUsd !== undefined ? { turnUsd } : {}),
       ...(settings.offpeak !== undefined ? { offpeak: settings.offpeak } : {}),
       ...(settings.lines !== undefined ? { lines: settings.lines } : {}),

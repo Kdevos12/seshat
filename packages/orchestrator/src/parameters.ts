@@ -785,7 +785,7 @@ export const CLI_FLAGS: readonly CliFlag[] = [
   flag("lean", ["solve", "campaign"], cmd("the statement is Lean"), "Do not guess: the statement is Lean (not with --prose)."),
   flag("prose", ["solve", "campaign"], cmd("the statement is prose"), "Do not guess: the statement is prose, to be formalized (not with --lean)."),
   flag("no-check", ["solve", "campaign"], cmd("skip the check of the statement"), "Do not check the statement with Lean before the signature."),
-  flag("sketch", ["solve", "campaign"], cmd("RunOptions.sketch"), "A text file (at most 20000 characters) with your own proof or hint, journaled as a hint under your name."),
+  flag("sketch", ["solve", "campaign"], cmd("RunOptions.sketch, RunOptions.leanSketch"), "A text file (at most 20000 characters) with your own proof or hint, journaled as a hint under your name; a file whose name ends in `.lean` is a Lean sketch (at most 200000 characters) ending in the signed statement, which line M12 (with `blueprints`, added) makes the first blueprint (VL6)."),
   flag("external-agent", ["solve", "campaign"], rc("externalAgent"), "NAME: hand a hole too hard at the local redraft's limit to this coding agent (claude-code, codex, opencode, agy, pi, gemini, hermes, goose); needs longProof and M12 blueprints."),
   flag("external-agent-config", ["solve", "campaign"], rc("externalAgent"), "A JSON file of the agent's settings and caps (documentation/scheduler.md, \"An external coding agent at the maximum depth\"); goes with --external-agent."),
   flag("lean-search", ["run", "solve", "campaign"], rc("leanSearch"), "Search Lean declarations after a check that did not accept the file."),
