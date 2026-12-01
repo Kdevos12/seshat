@@ -23,7 +23,7 @@ interface LibraryBuilder {
 | Builder | Does |
 |---|---|
 | `none` (default) | Builds nothing. The result is `skipped`, and the gap is only recorded. |
-| `coding-agent` | Runs an external agent (its command line, or an ACP session: [Transports](#transports)) in a clone of the environment's project, then applies the gate below. |
+| `coding-agent` | Runs an external agent (its command line, or an ACP session: [Transports](#transports)) in a clone of the environment's project, then applies the gate below. Its job `hole` ([The job hole](#the-job-hole)) proves one lemma of a run. |
 
 A **spec** (`LibrarySpec`, written by a person or by a later spec writer, never by the agent) has a job, a domain, a reason,
 the imports the new files may use, the items to formalize (an informal statement, the expected name and `def` or `theorem`),
@@ -177,6 +177,39 @@ A failed checkout of the base commit or removal of the clone's remote also stops
 The certifier is made for the gate's fresh checkout (`certifierFor(projectDir)`), because a new file imports its sibling modules, which
 exist only there. In `harness library build` that is a `LakeCertifier` with the config's `certifier` settings, with the same sandbox rule.
 
+## The job hole
+
+The builder's third job (plan change EA3, `runHoleJob` in `packages/library-builder/src/hole.ts`) is one lemma that line M12's
+sessions could not prove. It uses the builder's own pieces: the agent's settings and their sandbox rule, its environment
+allowlist, both transports, and, when `repo` is given, the same clone of the project (`cloneProject`, no remote); without
+`repo` the agent's directory holds the file alone. What differs is the work and the gate, which is the job's own and cheap.
+
+The agent gets one file, `SeshatHole.lean`, written by its caller: the header, the frozen context, the lemmas the hole may use
+(with the proof `sorry`), the informal step as a quoted comment, the first lines of the last errors, and the lemma with its proof
+`sorry` between the lines `HARNESS:PROOF:BEGIN` and `HARNESS:PROOF:END`. The prompt says: prove this lemma, change nothing else.
+
+| Gate step | Checks |
+|---|---|
+| diff | The changes are read from the files against the tree the agent started from (as above): exactly one, `SeshatHole.lean` modified. Another file, a link, nothing changed: refused. |
+| body | Every byte of the file before the proof and after it is as it was: a changed header, note, given lemma or declaration is refused. The proof holds no marker. |
+| token screen | The validator's `structuralCheck` on the proof, under the default policy: no `sorry`, `admit`, `native_decide`, `#eval` and the rest of its list. |
+| judge | The caller submits the proof through `validate`, as a hole session's proof would be ([scheduler.md](scheduler.md#an-external-coding-agent-at-the-maximum-depth-plan-change-ea3)). |
+
+The first three run without Lean; a proof they refuse never reaches the judge. Over the CLI the job is one run of the agent.
+Over ACP a refused proof (by the gate, or by `validate` with Lean's first error) is sent back as the next `session/prompt` of the
+same session, up to `rounds` prompts in all (default 2); the job ends at the first proof `validate` accepts. The time limit
+(`timeoutSec`, default 900) covers every round; at it the agent is cancelled and killed as for a build, and the file it left is
+still judged. The exit code and the stop reason are never verdicts.
+
+**Cost.** `budgetUsd` is passed to the agent as `{budget_usd}`, and over ACP a reported cost at it cancels the turn. The cost the
+agent reports is the job's: the last cumulative `usage_update` cost in USD over ACP, and on the CLI the `total_cost_usd` of Claude
+Code's `result` event (`--output-format stream-json`). `reportsCost` says which agents are counted on to report one before they run:
+Claude Code's default CLI command only, since ACP's cost is optional and a command of the person's prints what it prints. An agent
+that reports no cost is **unmetered**: its caller must allow that explicitly, and counts and reports such jobs.
+
+The agent's last message (its text in the last ACP turn; on the CLI the result's text or the end of its output) is kept, secrets
+hidden, as untrusted data for the caller to screen.
+
 ## What is journaled
 
 `recordBuild` writes one `library_build` node ([memory.md](memory.md#nodes)) with: the agent, the model, the budget and time limit, the argv, the
@@ -254,6 +287,7 @@ Whole-domain libraries are out of budget; targeted fills and ports are not.
 ## Not run
 
 - No real coding agent: the default commands are not checked against installed programs (two were checked against published documentation on 2026-11-25, and corrected), and the stream-json output is not read at all (only the files count).
+- The job `hole` ran against a fake agent script only (`test/fixtures/fake-hole-agent.mjs`), on both transports; whether a real agent keeps to the one file and the proof's lines, and whether Claude Code's `result` event carries `total_cost_usd` as read here, is not known.
 - No real ACP agent or adapter: the transport ran against a fake agent script only (`test/fixtures/fake-acp-agent.mjs`). The message and field
   names of `acp-protocol.ts` follow the published specification and must be checked against a real agent; so must the default ACP commands,
   whether an agent asks permission before its edits at all, and whether the default MCP server starts behind the person's sandbox (`uvx`

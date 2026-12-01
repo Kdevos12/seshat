@@ -260,6 +260,8 @@ export interface AgentRun {
   ms: number;
   /** What an ACP run recorded: the session, the permission answers, the usage the agent reported. Absent on the CLI transport. */
   acp?: AcpRecord;
+  /** The agent's text in the last turn of an ACP run with follow-ups (the job `hole`, EA3): quoted data, never a verdict. Absent otherwise. */
+  lastMessage?: string;
 }
 
 /** Kills a process started with `detached: true` and everything in its group. */
