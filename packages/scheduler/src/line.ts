@@ -2,7 +2,7 @@ import {
   HOLE_FALSE_VERDICT, HOLE_WAITING_REASON, HOLE_VERDICT_KIND, type HoleTooHardReason, type HoleVerdict, hash32, leanTextProblems, lockedNames, lockedStatements, readDeclarationHead, seeded, sha256Hex, splitCommands, statementIdV0, SUSPECT_FALSE_KIND,
 } from "@seshat/core";
 import {
-  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, disproofTwin, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize,
+  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize, redirectedTwin,
 } from "@seshat/graph";
 import { LeanMeta } from "@seshat/lean-meta";
 import { frozenLemmas, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, quotedSketch, sketchOfNodes } from "@seshat/memory";
@@ -245,12 +245,14 @@ function allSketchRecords(problem: ProblemContext): Array<{ nodeId: string; reco
 const sketchRecords = (problem: ProblemContext): Array<{ nodeId: string; record: SketchRecord }> => allSketchRecords(problem).filter(({ record }) => record.discarded !== true);
 
 /**
- * The claim the problem's own blueprints decompose (the one place M12 chooses it): the problem's claim, or its negation when the informal step accepted a
- * disproof and Lean checked the twin's `negation_of` edge (`disproofTwin`, documentation/informal.md). Then the draft, the refinement rounds and the
- * proof numbers work on the negation, on its own small file; the outer prover's sketches, repairs and frozen links stay with the problem's claim and
- * are not taken as blueprints of it. A proof of the negation refutes the claim only through `validate`, the certifier and the propagation.
+ * The claim the problem's own blueprints decompose (the one place M12 chooses it): the problem's claim, or its negation once the run redirected the
+ * problem's work there (a `false_target` impasse, action `redirect`: an accepted informal disproof whose twin Lean linked, `redirectedTwin`,
+ * documentation/informal.md). Then the draft, the refinement rounds and the proof numbers work on the negation, on its own small file; the outer
+ * prover works on the negation of the claim's file, whose sketches, repairs and frozen links are not blueprints of the root. A proof of the negation
+ * refutes the claim only through `validate`, the certifier and the propagation.
  */
-const rootOf = (problem: ProblemContext): string => disproofTwin((kind) => problem.memory.nodes(kind, { claimId: problem.claimId }), problem.problemId)?.negationId ?? problem.claimId;
+const rootOf = (problem: ProblemContext): string =>
+  redirectedTwin((kind) => problem.memory.nodes(kind, { claimId: problem.claimId }), problem.memory.impasses(problem.problemId), problem.problemId)?.negationId ?? problem.claimId;
 
 /** The file a blueprint of the root is checked on: the root's own small file when it is not the problem's claim (`ProblemContext.checkSketch` with `claimId`). */
 const rootFile = (problem: ProblemContext): { claimId: string } | undefined => {
@@ -1644,19 +1646,20 @@ export function createM12Line(): Line {
         return undefined;
       },
 
-      // How to write a blueprint, for the outer prover, only with the option `blueprints` (PA16): the format nothing else told it.
+      // How to write a blueprint, for the outer prover, only with the option `blueprints` (PA16): the format nothing else told it. Not once the work
+      // has turned to the negation (`rootOf`): the outer prover's file is then not read as a blueprint.
       briefingSections: async (session): Promise<readonly Briefing[] | undefined> => {
         const s = settings(session.options);
-        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session))) return undefined;
+        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || rootFile(session) !== undefined) return undefined;
         return [{ title: "How to write a blueprint", text: BLUEPRINT_FORMAT }];
       },
 
       // What M12 will do with the sketch just checked, read by the function that makes the record (PA16). Without `blueprints`: nothing.
       afterCheck: async (session, check) => {
         const s = settings(session.options);
-        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || !check.report.holes) return undefined;
+        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || !check.report.holes || rootFile(session) !== undefined) return undefined;
         const work = works.get(keyOf(session)) as Work;
-        if (rootFile(session) === undefined) await soft(session, "freezing the closed lemmas", () => freezeClosed(session, work, s, check));
+        await soft(session, "freezing the closed lemmas", () => freezeClosed(session, work, s, check));
         const reading = readSketch(check.submission, readOptions(s, session.memory.claim(session.claimId)?.statement));
         return { notice: blueprintNotice(reading, { refusedBeforeLean: check.report.leanStatus === undefined, errors: check.report.messages.filter((m) => m.severity === "error").length, editsOutsideRegions: check.report.editsOutsideRegions }) };
       },

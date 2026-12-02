@@ -36,7 +36,7 @@ import { LEAN_CERTIFY, messageOf, pricesHash, RegistryLeanCertifier, RegistryLea
 import { type GateSettings, gateSettings, leanSketchFor, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
 import { type Grant, markOf, NO_MARK, recordedRounds, Rotation } from "./rounds.ts";
 import { Breakpoints } from "./breakpoints.ts";
-import { BudgetGate } from "./budget-gate.ts";
+import { BudgetGate, reportImpasse } from "./budget-gate.ts";
 import { problemDecide } from "./decide.ts";
 import { lineLlm } from "./llm.ts";
 import { Ledger } from "./budget.ts";
@@ -97,7 +97,7 @@ import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
 import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
 import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
-import { checkInformalFirst, ensureDisproofTwin, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
+import { checkInformalFirst, detectFalseTarget, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
 import type { TestLemmas } from "@seshat/induction";
 import { ClaimBenches, type PendingResult } from "./validate.ts";
 
@@ -1868,12 +1868,15 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
         }
       }
 
-      // An accepted informal disproof turns the problem's work to the negation of its claim: M2's twin, made and checked once, recorded as M2 records it
-      // (documentation/informal.md, "A disproof"). A problem without one is left as it was. A failure is logged and leaves the work on the claim.
+      // A false target (IS1 on IS0, documentation/informal.md, "A disproof"): an accepted informal disproof whose twin (M2's, made once, recorded as M2
+      // records it) Lean linked is a `false_target` impasse, and the policy's `redirect` turns the problem's work to the negation: M12's root reads the
+      // impasse, and the outer provers work on the negation of the claim's file (below). A problem without one is left as it was; a resumed run reads the
+      // impasse back and does not report it again. A failure is logged and leaves the work on the claim.
+      let redirect = false;
       if (config.informalFirst !== undefined && !adopted && memory !== undefined && benches !== undefined) {
         const lineBenches = benches;
         try {
-          await ensureDisproofTwin({
+          const found = await detectFalseTarget({
             memory,
             validate: (request) => lineBenches.validate(request, { actor: "orchestrator", signal: controller.signal, problem: { problemId: entry.id, claimId, workbench } }),
             header: problem.sketch.prefix,
@@ -1881,6 +1884,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             problemId: entry.id,
             log: (text) => log(`${entry.fullName}: ${text}`),
           });
+          if (found !== undefined) redirect = reportImpasse(journal, found, { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) }).action === "redirect";
         } catch (error) {
           if (turn?.ended !== undefined && isTurnEnded(error)) return undefined;
           if (!controller.signal.aborted) log(`${entry.fullName}: the negation of the claim could not be made after the informal disproof: ${messageOf(error)}`);
@@ -1906,8 +1910,20 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       let lines: ProblemLines | undefined;
       let lineFailure: string | undefined;
       let end: (outcome: ProblemOutcome, reason?: string, proof?: string) => ProblemResult | undefined | Promise<ProblemResult | undefined> = finish;
+      // The bench the outer provers work on after a redirect: the negation of the problem's file. A refutation found there is the problem's candidate.
+      let redirected: Workbench | undefined;
       if (runLines !== undefined && memory !== undefined) {
         memory.setReference(claimId, { source: problem.source, theorem: entry.fullName });
+        if (redirect && benches !== undefined) {
+          try {
+            redirected = await benches.redirectBench({ problemId: entry.id, claimId }, controller.signal);
+            redirected.onCandidate(() => controller.abort(ABORT_SOLVED));
+            log(`${entry.fullName}: the provers work on the negation of the claim, which the informal disproof turned the work to`);
+          } catch (error) {
+            // The provers do not go back to a statement the run found false: they stop, and M12 works the negation on its own file.
+            if (!controller.signal.aborted) log(`${entry.fullName}: the negation of the claim's file does not check (${messageOf(error)}): no prover works on the claim, M12 works its negation`);
+          }
+        }
         const problemLines = runLines.problem({
           problemId: entry.id,
           claimId,
@@ -1957,10 +1973,12 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       }
       // A problem the lines settled, or that ended while they worked, gets no prover; nor does one whose
       // candidate was found before the interruption, or whose provers cannot be taken up again.
+      // A problem redirected to the negation of its claim whose negated file could not be made gets no prover either: none goes back to the claim.
       const idle =
         adopted ||
         resumeFailure !== undefined ||
-        (lines !== undefined && (lineFailure !== undefined || workbench.candidate !== undefined || controller.signal.aborted));
+        (redirect && redirected === undefined) ||
+        (lines !== undefined && (lineFailure !== undefined || workbench.candidate !== undefined || redirected?.candidate !== undefined || controller.signal.aborted));
       // The compute tool a problem gets only when the router files its statement (`RunConfig.autoTool`).
       const autoToolFiled = pinnedAuto !== undefined ? fileStatement(entry.statement) : undefined;
       if (autoToolFiled !== undefined && pinnedAuto !== undefined) log(`${entry.fullName}: the statement is filed as ${autoToolFiled}: the provers get ${pinnedAuto.capability}`);
@@ -1991,6 +2009,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           taskId: task.taskId,
           blobs,
           workbench,
+          ...(redirected !== undefined ? { redirect: redirected } : {}),
           journal,
           models: o.models,
           model: proverModel,
@@ -2103,7 +2122,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             // A probe whose session was started before the interruption is over: the gate decides what follows from what it made.
             const probeLedger = (sliceLedger ?? ledger).child(capUsd);
             // The Lean draft (`RunConfig.leanDraft`, CL2) comes first, under the probe's ledger, for a fresh problem the triage did not call `long`; a candidate ends the problem.
-            if (config.leanDraft !== undefined && again === undefined && !gate.long && (await leanDraft(draftDeps(probeLedger))).solved) return [];
+            // It drafts the claim, so not after a redirect to its negation.
+            if (config.leanDraft !== undefined && again === undefined && !gate.long && redirected === undefined && (await leanDraft(draftDeps(probeLedger))).solved) return [];
             const result = await settleRun(startProver(first, { begin: true, resumed: resumedFirst, probe: { sessions: 1, ledger: probeLedger } }));
             if (result.status === "fulfilled" && result.value.stop === "slice") probeCut = true;
             if (result.status === "rejected" || result.value.stop !== "probe") return [result];

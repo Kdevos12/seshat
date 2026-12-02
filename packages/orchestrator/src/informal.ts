@@ -1,6 +1,7 @@
 import { type BlobStore, type Journal, type Json, newId, type Projection } from "@seshat/core";
-import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recordTwinWork, twinWorkOf } from "@seshat/graph";
+import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recordTwinWork, redirectedTwin, twinWorkOf } from "@seshat/graph";
 import { JsonAnswerError, type Llm } from "@seshat/lines";
+import type { ImpasseReport } from "./budget-gate.ts";
 import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
 
 /**
@@ -356,31 +357,40 @@ export function hasInformalProof(p: Projection, claimId: string, problemId: stri
 }
 
 /**
- * After an accepted informal disproof, the problem's work turns to the negation of its claim (documentation/informal.md, "A disproof"): the twin of
- * line M2 (`createTwin`: the negation as a claim of its own, linked by a `negation_of` edge whose link lemma Lean checks), recorded as M2 records it
- * (`twin_work`), so that M2, when the run has it, takes it up, a resumed run finds it and nothing makes it twice. Once per problem, from the journal:
- * a problem without an accepted disproof, or whose twin is recorded, is left alone. Returns the twin's negation claim, or undefined. No status
- * changes here: a proof of the negation refutes the claim only through `validate`, the certifier and the propagation rule `negation_of/proved`.
+ * The detector of a false target (plan changes IS1 and IS0, documentation/informal.md, "A disproof"): after an accepted informal disproof it makes the
+ * claim's twin once, M2's (`createTwin`: the negation as a claim of its own, linked by a `negation_of` edge whose link lemma Lean checks), recorded as
+ * M2 records it (`twin_work`), so that M2, when the run has it, takes it up, a resumed run finds it and nothing makes it twice. It returns the impasse
+ * to report when the target is false, an accepted disproof whose twin Lean linked (`disproofTwin`), and undefined otherwise: a problem without an
+ * accepted disproof is left alone. It only reports: the policy table gives the action, and the run takes it. No status changes here: a proof of the
+ * negation refutes the claim only through `validate`, the certifier and the propagation rule `negation_of/proved`.
  */
-export async function ensureDisproofTwin(o: EdgeCheckOptions & { claimId: string; problemId: string }): Promise<string | undefined> {
+export async function detectFalseTarget(o: EdgeCheckOptions & { claimId: string; problemId: string }): Promise<ImpasseReport | undefined> {
   const nodes = (kind: string) => o.memory.nodes(kind, { claimId: o.claimId });
   if (!informalDisproof(nodes, o.problemId)) return undefined;
-  const known = twinWorkOf(nodes, o.problemId);
-  if (known !== undefined) return known.data.negationId;
-  const twin = await createTwin(o, o.claimId);
-  recordTwinWork(o.memory, o.problemId, twin);
-  o.log?.(`the informal step found the statement likely false: its negation is claim ${twin.negationId}, whose negation_of edge is ${twin.checked ? "lean_checked" : "not checked"}`);
-  return twin.negationId;
+  if (twinWorkOf(nodes, o.problemId) === undefined) {
+    const twin = await createTwin(o, o.claimId);
+    recordTwinWork(o.memory, o.problemId, twin);
+    o.log?.(`the informal step found the statement likely false: its negation is claim ${twin.negationId}, whose negation_of edge is ${twin.checked ? "lean_checked" : "not checked"}`);
+  }
+  const twin = disproofTwin(nodes, o.problemId);
+  if (twin === undefined) return undefined;
+  return {
+    problemId: o.problemId,
+    claimId: o.claimId,
+    kind: "false_target",
+    evidence: [`the informal step accepted a disproof of claim ${o.claimId} (not checked by Lean)`, `its negation is claim ${twin.negationId}, whose negation_of edge ${twin.edgeId} Lean checked`],
+  };
 }
 
 /**
- * The section of the outer prover's first briefing: the accepted informal proof, marked as not checked by Lean. Empty when none was accepted. After
- * an accepted disproof whose twin Lean linked (`disproofTwin`), it says that the statement is likely false and names the negation as what to prove.
+ * The section of the outer prover's first briefing: the accepted informal proof, marked as not checked by Lean. Empty when none was accepted. Once the
+ * run redirected the problem's work to the negation (`redirectedTwin`: a `false_target` impasse with the action `redirect`), the prover's file states
+ * the negation, and the section says so.
  */
 export function informalBriefing(p: Projection, blobs: BlobStore, claimId: string, problemId?: string): Array<{ title: string; text: string }> {
   const section = informalSection(informalProofOfNodes(p.nodes(INFORMAL_PROOF_KIND, claimId), (hash) => blobs.get(hash)));
   if (section === undefined) return [];
-  const twin = problemId === undefined ? undefined : disproofTwin((kind) => p.nodes(kind, claimId), problemId);
+  const twin = problemId === undefined ? undefined : redirectedTwin((kind) => p.nodes(kind, claimId), p.impasses(problemId).map((row) => row.data), problemId);
   const negation = twin === undefined ? undefined : p.claim(twin.negationId)?.statement;
   if (twin === undefined || negation === undefined) return [section];
   return [
@@ -388,11 +398,10 @@ export function informalBriefing(p: Projection, blobs: BlobStore, claimId: strin
       title: section.title,
       text:
         `${section.text}\n` +
-        "The informal step found this statement likely false. What to prove is its negation, the claim " +
-        `${twin.negationId}:\n${negation.trim()}\n` +
-        "Lean checked that it is the negation of this theorem, and the harness drafts its blueprints against it: a Lean proof of it, once the certifier " +
-        "replays it, refutes this theorem. A proof of this theorem would contradict the disproof: try one only if you find the disproof wrong (check its " +
-        "computations), and say in your notes what you found.",
+        "The informal step found the original statement likely false, and the harness turned the work to its negation: the theorem of your file is " +
+        `the negation of the original statement, the claim ${twin.negationId}:\n${negation.trim()}\n` +
+        "Lean checked that it is the negation. Prove it: a Lean proof of it, once the certifier replays it, refutes the original statement. If you find " +
+        "the disproof wrong (check its computations), say so in your notes.",
     },
   ];
 }

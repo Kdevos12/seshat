@@ -67,6 +67,8 @@ describe("an informal disproof turns the work to the negation", () => {
     );
     assert.equal(faux.getPendingResponseCount(), 0);
     const claim = problemClaim(events);
+    // The false target is one impasse, whose action, redirect, turned the work to the negation.
+    assert.deepEqual(ofType(events, "impasse.detected").map((e) => [e.data.kind, e.data.claimId, e.data.action]), [["false_target", claim, "redirect"]]);
     // The twin: one twin_work node of the problem, its negation a claim of its own whose negation_of edge Lean checked.
     const twins = nodes(events, "twin_work");
     assert.equal(twins.length, 1);
@@ -87,8 +89,9 @@ describe("an informal disproof turns the work to the negation", () => {
     assert.equal(draft?.redraftOf, undefined, "the problem's own blueprint, not a hole's redraft");
     assert.match(String(draft?.problem), /submitted to Lean through validate, which said valid/);
     assert.ok(ofType(events, "validation.finished").some((v) => v.data.claimId === twin.negationId && v.data.verdict === "valid" && v.data.method !== "kernel_replay"));
-    // The outer session is stopped: the graph refutes the claim.
-    assert.ok(logs.some((l) => /the graph refutes the claim \(candidate\)/.test(l)), logs.join("\n"));
+    // The refutation the draft composed is a candidate on the negation of the claim's file, the provers' after the redirect: no outer session starts.
+    assert.ok(logs.some((l) => /the provers work on the negation of the claim/.test(l)), logs.join("\n"));
+    assert.equal(ofType(events, "attempt.started").length, 0);
     // The claim is refuted, by a composed refutation (negation_of/proved) that the certifier replayed; nothing else moved its status.
     const derivations = nodes(events, "derivation").filter((d) => d.goal === "refuted" && d.claimId === claim && d.verdict === "valid");
     assert.equal(derivations.length, 1, JSON.stringify(nodes(events, "derivation")));
@@ -110,9 +113,13 @@ describe("an informal disproof turns the work to the negation", () => {
     assert.equal(faux.getPendingResponseCount(), 0);
     const [twin] = nodes(events, "twin_work") as Array<{ negationId: string }>;
     assert.match(proverPrompts[0] ?? "", /An informal disproof, checked by 3 verifier passes/);
-    assert.match(proverPrompts[0] ?? "", /found this statement likely false\. What to prove is its negation, the claim/);
+    assert.match(proverPrompts[0] ?? "", /the harness turned the work to its negation: the theorem of your file is the negation of the original statement, the claim/);
     assert.ok((proverPrompts[0] ?? "").includes(twin?.negationId ?? "none"));
-    assert.doesNotMatch(proverPrompts[0] ?? "", /Lemmas of your sketch/);
+    // The file the prover works on states the negation, and M12 neither reads it as a blueprint nor tells it how to write one.
+    assert.match(proverPrompts[0] ?? "", /^Theorem: add_zero'_negation/);
+    assert.match(proverPrompts[0] ?? "", /theorem add_zero'_negation : ¬/);
+    assert.doesNotMatch(proverPrompts[0] ?? "", /Lemmas of your sketch|How to write a blueprint/);
+    assert.deepEqual(ofType(events, "attempt.started").map((e) => [e.data.claimId, e.data.role]), [[problemClaim(events), "refute"]]);
     assert.deepEqual(statusChanges(events, problemClaim(events)), []);
   });
 
@@ -202,5 +209,100 @@ describe("an informal disproof turns the work to the negation", () => {
     assert.equal(draft?.healthy, true);
     const decomposition = ofType(events, "edge.added").find((e) => e.data.kind === "decomposes_into");
     assert.equal(decomposition?.data.from, problemClaim(events), "the blueprint decomposes the problem's claim");
+    // No impasse, and the journal's events are those of this run before the impasse record existed (a fixture taken then).
+    assert.equal(ofType(events, "impasse.detected").length, 0);
+    assert.equal(ofType(events, "attempt.started")[0]?.data.role, undefined);
+    assert.deepEqual(events.map((e) => `${e.type} ${e.actor}${e.type === "node.recorded" ? ` ${e.data.kind}` : ""}`), PROOF_RUN_EVENTS);
+  });
+
+  it("the outer prover's refutation on the negation's file refutes the claim, only after the certifier replays it", { timeout: 60000 }, async () => {
+    const { certifier: certify } = certifier();
+    // The draft Lean refuses leaves the negation open; the outer session proves the negation of the claim's file.
+    const { events, faux, result } = await run([...informal(DISPROOF), draftOf("exact bad"), check("exact neg_ok")], { certifier: certify });
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const claim = problemClaim(events);
+    const [attempt] = ofType(events, "attempt.started");
+    assert.equal(attempt?.data.role, "refute");
+    const fast = ofType(events, "validation.finished").find((v) => v.data.attemptId === attempt?.data.attemptId && v.data.method === "repl");
+    assert.equal(fast?.data.claimId, claim);
+    assert.equal(fast?.data.negation, true);
+    assert.equal(fast?.data.verdict, "valid");
+    assert.equal(fast?.data.problemId, ofType(events, "problem.registered")[0]?.data.problemId, "the refutation is the problem's");
+    const replay = ofType(events, "validation.finished").find((v) => v.data.method === "kernel_replay" && v.data.claimId === claim && v.data.negation === true);
+    const change = ofType(events, "claim.status_changed").find((e) => e.data.claimId === claim);
+    assert.deepEqual(statusChanges(events, claim), ["refuted"]);
+    assert.ok((change?.seq ?? 0) > (replay?.seq ?? Infinity), "refuted only after the certifier replayed the refutation");
+    assert.equal(result.problems[0]?.outcome, "refuted");
+  });
+
+  it("a resumed run reads the impasse back: no second one, and the work stays on the negation", { timeout: 60000 }, async () => {
+    const whole = await run([...informal(DISPROOF), draftOf("exact neg_ok")]);
+    const cut = killedAt(whole.dir, (e) => e.type === "impasse.detected");
+    const draftPrompts: string[] = [];
+    const resumed = await demoResume({
+      dir: cut,
+      bench: whole.bench,
+      lines: { M12: createM12Line() },
+      lean: new DemoLean(liftAnswer),
+      responses: [((c: Context) => { draftPrompts.push(sessionPromptOf(c)); return draftOf("exact neg_ok"); }) as never] as never,
+    });
+    assert.equal(resumed.faux.getPendingResponseCount(), 0);
+    assert.equal(ofType(resumed.events, "impasse.detected").length, 1, "the impasse is not reported again");
+    assert.match(draftPrompts[0] ?? "", /theorem target [^\n]*¬/, "M12 drafts the negation, as the impasse says");
   });
 });
+
+/** The events of the proof run above, by type, actor and node kind, as the run wrote them before the impasse record existed (IS0): a run without an impasse is unchanged. */
+const PROOF_RUN_EVENTS: readonly string[] = [
+  "run.started orchestrator",
+  "claim.created orchestrator",
+  "problem.registered orchestrator",
+  "tool_run.started orchestrator",
+  "tool_run.finished orchestrator",
+  "task.created orchestrator",
+  "task.status_changed orchestrator",
+  "child.started orchestrator",
+  "model_call.finished line:informal",
+  "model_call.finished line:informal",
+  "model_call.finished line:informal",
+  "model_call.finished line:informal",
+  "node.recorded orchestrator informal_proof",
+  "child.finished orchestrator",
+  "node.recorded orchestrator formal_triage",
+  "model_call.finished line:M12",
+  "tool_run.started line:M12",
+  "tool_run.finished line:M12",
+  "tool_run.started line:M10",
+  "tool_run.finished line:M10",
+  "node.recorded line:M10 sorry_battery",
+  "tool_run.started line:M12",
+  "tool_run.finished line:M12",
+  "tool_run.started line:M12",
+  "tool_run.finished line:M12",
+  "node.recorded line:M12 m12_sketch",
+  "task.status_changed orchestrator",
+  "claim.created line:M12",
+  "claim.created line:M12",
+  "edge.added line:M12",
+  "claim.created line:M12",
+  "tool_run.started orchestrator",
+  "tool_run.finished orchestrator",
+  "tool_run.started line:M12",
+  "tool_run.finished line:M12",
+  "validation.finished validator",
+  "claim.status_changed orchestrator",
+  "edge.status_changed line:M12",
+  "node.updated line:M12",
+  "attempt.started prover:p1",
+  "attempt.charged prover:p1",
+  "tool_run.started prover:p1",
+  "tool_run.finished prover:p1",
+  "validation.finished validator",
+  "attempt.charged prover:p1",
+  "lesson.recorded prover:p1",
+  "attempt.finished prover:p1",
+  "task.routed orchestrator",
+  "task.status_changed orchestrator",
+  "problem.finished orchestrator",
+  "run.finished orchestrator",
+];

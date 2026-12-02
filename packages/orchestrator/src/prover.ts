@@ -31,6 +31,12 @@ export interface ProverOptions {
   /** `p1`, `p2`...: the prover's name in attempts and actors. */
   name: string;
   workbench: Workbench;
+  /**
+   * Once the run redirected the problem's work to the negation of its claim (a `false_target` impasse, plan changes IS0 and IS1,
+   * documentation/informal.md): the bench of the negation of the problem's file (`ClaimBenches.redirectBench`). The sessions work on it and
+   * their attempts are refutations (`role: "refute"`); `workbench` still counts the problem's attempts. Absent: the sessions work on `workbench`.
+   */
+  redirect?: Workbench;
   journal: Journal;
   /** Keeps what the prover carries from one session to the next. */
   blobs: BlobStore;
@@ -217,7 +223,8 @@ export async function runProver(o: ProverOptions): Promise<ProverResult> {
 }
 
 async function proveLoop(o: ProverOptions, progress: { attempts: number }): Promise<ProverResult> {
-  const { workbench, journal } = o;
+  const { journal } = o;
+  const workbench = o.redirect ?? o.workbench;
   const actor = `prover:${o.name}`;
   const tools = o.tools ?? [];
   const strategies = o.lines?.strategies ?? [];
@@ -226,9 +233,11 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
   const frontierOptions: FrontierOptions | undefined = o.frontier === undefined ? undefined : o.frontier.weights !== undefined ? { weights: o.frontier.weights } : {};
   const pageStore = o.consolidation === undefined ? undefined : new MemoryStore({ journal, blobs: o.blobs, actor: "orchestrator" });
   const resumed = o.resume;
-  let regions: Submission = resumed?.carry?.regions ?? { aux: "", proof: workbench.sketch.originalProof };
-  let notes: string | undefined = resumed?.carry?.notes;
-  let lastCheck: string | undefined = resumed?.carry?.lastCheck;
+  // After a redirect, what a session on the claim's own file carried is no start for the negation's file: only a refutation's carry is taken up.
+  const carried = o.redirect === undefined || (o.taskId !== undefined && journal.projection.attemptsOfTask(o.taskId).findLast((a) => a.carry !== null)?.role === "refute") ? resumed?.carry : undefined;
+  let regions: Submission = carried?.regions ?? { aux: "", proof: workbench.sketch.originalProof };
+  let notes: string | undefined = carried?.notes;
+  let lastCheck: string | undefined = carried?.lastCheck;
   let failed = resumed?.failed ?? 0;
   let attempts = resumed?.attempts ?? 0;
   const done = (stop: ProverStop): ProverResult => ({ name: o.name, attempts, stop });
@@ -313,6 +322,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         prover: o.name,
         iteration: session,
         model: info.model,
+        ...(o.redirect !== undefined ? { role: "refute" as const } : {}),
         site: SITE_PROVER_SESSION,
         ...(o.taskId !== undefined ? { taskId: o.taskId } : {}),
         ...(info.strategy !== undefined ? { strategy: info.strategy } : {}),
@@ -325,7 +335,8 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
       },
       actor,
     );
-    workbench.noteAttempt(attemptId);
+    // The problem's attempts are counted on its own workbench, whichever file the session works on.
+    o.workbench.noteAttempt(attemptId);
     const started = performance.now();
     let result: SessionResult;
     try {

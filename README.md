@@ -418,7 +418,8 @@ flowchart TB
   bench -->|"each problem, when informalFirst is on"| informal
   informal -->|"an informal_proof node<br/>of the claim, never a status"| journal
   informal -.->|"an accepted proof, marked,<br/>in the first briefing and the planner's prompt"| provers
-  informal -.->|"an accepted disproof: the negation twin<br/>(M2's createTwin), M12's blueprint target"| prop
+  informal -.->|"an accepted disproof: a false_target impasse, redirect:<br/>the negation twin (M2's createTwin) is M12's blueprint target"| prop
+  informal -.->|"after the redirect, the provers'<br/>file is the claim's negation"| provers
   intake -->|"queries, hits as data"| litsearch
   intake -->|"literature and hygiene nodes,<br/>never a status"| journal
   intake -.->|"a settled hit or a vacuous statement:<br/>a breakpoint"| team
