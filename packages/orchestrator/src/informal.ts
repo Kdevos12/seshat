@@ -1,12 +1,14 @@
 import { type BlobStore, type Journal, type Json, newId, type Projection } from "@seshat/core";
 import { JsonAnswerError, type Llm } from "@seshat/lines";
-import { INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
+import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
 
 /**
  * The informal proof first (plan changes PA13, NL2, AL1, AL2, documentation/informal.md). Once per problem, before the first outer prover session and
  * before M12's first blueprint: a generator writes a proof in natural language, a verifier reads it, and the proof is revised or regenerated until
- * `passes` independent verifier passes in a row say `correct`, or `rounds` generate-or-revise calls are made. The result is a hint, journaled as an
- * `informal_proof` node of the problem's claim: it never changes a claim's status, and nothing here says "proved". Only Lean judges.
+ * `passes` independent verifier passes in a row say `correct`, or `rounds` generate-or-revise calls are made. The generator may conclude that the statement
+ * is false and write a disproof instead (a counterexample, or an argument for the negation), which the verifier judges as a proof of the negation. The
+ * result is a hint, journaled as an `informal_proof` node of the problem's claim: it never changes a claim's status, and nothing here says "proved" or
+ * "refuted". Only Lean judges.
  */
 export interface InformalFirst {
   /** The `correct` verdicts in a row that accept a proof. Default `DEFAULT_PASSES`. */
@@ -48,22 +50,29 @@ export function informalSettings(config: InformalFirst): { passes: number; round
 
 export type Verdict = "correct" | "fixable" | "wrong";
 
+/** The version of the generator's prompt (journaled in the node as `generatorPrompt`). v2: the answer says its direction, a proof or a disproof. */
+export const GENERATOR_PROMPT_VERSION = "v2";
 const GENERATOR_SYSTEM =
-  "You are a careful mathematician. You write complete, rigorous proofs in natural language. You have no tools, and a reader will check every step.";
-/** The version of the verifier's prompt (journaled in the node as `verifierPrompt`). v2 (task 51): look for the first gap, name each key step to say `correct`, check against the first cases. */
-export const VERIFIER_PROMPT_VERSION = "v2";
+  "You are a careful mathematician. You write complete, rigorous proofs in natural language, or, when a statement is false, complete disproofs. You have no tools, and a reader will check every step.";
+/**
+ * The version of the verifier's prompt (journaled in the node as `verifierPrompt`). v2 (task 51): look for the first gap, name each key step to say
+ * `correct`, check against the first cases. v3: a disproof is judged as a proof of the negation, its counterexample's computations checked.
+ */
+export const VERIFIER_PROMPT_VERSION = "v3";
 const VERIFIER_SYSTEM =
   "You are a strict referee. You read one proof of a statement and judge it as it stands, step by step. You do not repair it, and you do not trust a claim that is not shown. " +
   "Look for the first gap or error. Any unjustified step, any appeal to \"it is well known\" or \"clearly\" without a reference, and any case left out is `fixable` at least. " +
   "Answer `correct` only if you can name, in your findings, each key step of the proof and why it holds.";
 
 const FORMAT =
-  "Write the whole proof in natural language, every step justified. Then, on its own line, write `Mathlib facts:` followed by at most 5 lines, each `- ` and the name or a short description of a fact from Mathlib the proof relies on.";
+  "Begin with a line `Direction: proof` if you prove the theorem, or `Direction: disproof` if you conclude that it is false. A disproof proves the negation of the statement: " +
+  "give an explicit counterexample with every computation that checks it and why it meets each hypothesis, or a complete argument that the statement fails. " +
+  "Write the whole proof or disproof in natural language, every step justified. Then, on its own line, write `Mathlib facts:` followed by at most 5 lines, each `- ` and the name or a short description of a fact from Mathlib the argument relies on.";
 
 /** The text of the generation call: the statement, what the harness knows of it, a person's sketch as data, and a note on a failed approach. */
 export function generatePrompt(o: { statement: string; doc?: string; firstCases?: { title: string; text: string }; sketch?: { by: string; text: string }; failed?: string }): string {
   return [
-    "Prove the following theorem.",
+    "Prove the following theorem, or disprove it if it is false.",
     `The statement, in Lean 4:\ntheorem target ${o.statement.trim()}`,
     o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
     o.firstCases !== undefined ? `${o.firstCases.title}:\n${o.firstCases.text}` : "",
@@ -73,13 +82,16 @@ export function generatePrompt(o: { statement: string; doc?: string; firstCases?
   ].filter((t) => t !== "").join("\n\n");
 }
 
-/** The text of the revision call: the statement, the proof and what the verifier found in it. */
-export function revisePrompt(o: { statement: string; doc?: string; proof: string; findings: readonly string[] }): string {
+/** The text of the revision call: the statement, the proof (or disproof) and what the verifier found in it. */
+export function revisePrompt(o: { statement: string; doc?: string; proof: string; findings: readonly string[]; direction?: InformalDirection }): string {
+  const disproof = o.direction === "disproof";
   return [
-    "Revise a proof of the following theorem. A reader found problems in it that can be repaired.",
+    disproof
+      ? "Revise a disproof of the following theorem: an argument that it is false. A reader found problems in it that can be repaired."
+      : "Revise a proof of the following theorem. A reader found problems in it that can be repaired.",
     `The statement, in Lean 4:\ntheorem target ${o.statement.trim()}`,
     o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
-    `The proof:\n${o.proof.trim()}`,
+    `The ${disproof ? "disproof" : "proof"}:\n${o.proof.trim()}`,
     `What the reader found:\n${o.findings.map((f) => `- ${oneLine(f)}`).join("\n")}`,
     `Fix every point, keeping what was right. ${FORMAT}`,
   ].filter((t) => t !== "").join("\n\n");
@@ -87,15 +99,19 @@ export function revisePrompt(o: { statement: string; doc?: string; proof: string
 
 /**
  * The text of the verification call. It holds the statement and the final proof text, and nothing else: no reasoning content, no earlier round and no
- * finding of an earlier pass (AL1).
+ * finding of an earlier pass (AL1). A disproof is judged as a proof of the negation: the verifier is told to check its counterexample's computations.
  */
-export function verifyPrompt(o: { statement: string; doc?: string; proof: string; firstCases?: { title: string; text: string } }): string {
+export function verifyPrompt(o: { statement: string; doc?: string; proof: string; firstCases?: { title: string; text: string }; direction?: InformalDirection }): string {
+  const disproof = o.direction === "disproof";
   return [
-    "Judge the proof below of the following theorem.",
+    disproof
+      ? "Judge the disproof below of the following theorem. It argues that the theorem is false: judge it as a proof of the negation of the statement. " +
+        "Redo every computation of its counterexample yourself, and check that the counterexample meets each hypothesis; a computation you cannot confirm is `wrong`."
+      : "Judge the proof below of the following theorem.",
     `The statement, in Lean 4:\ntheorem target ${o.statement.trim()}`,
     o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
     o.firstCases !== undefined ? `${o.firstCases.title}, computed by the harness (check the proof's claims against them: a claim they contradict is wrong):\n${o.firstCases.text}` : "",
-    `The proof:\n${o.proof.trim()}`,
+    `The ${disproof ? "disproof" : "proof"}:\n${o.proof.trim()}`,
     'Look for the first gap or error. Treat any unjustified step, any appeal to "it is well known" or "clearly" without a reference, and any case left out as `fixable` at least. ' +
       'Answer `correct` only if every step holds and the proof is complete, and you can name each key step and why it holds. `fixable` if it has gaps or errors that a repair of the same argument would fix, `wrong` if the approach cannot work or proves something else. ' +
       'List what you found in "findings", one short sentence each: for a `correct` proof, each key step and why it holds; otherwise each gap or error. A `correct` with no findings is read as `fixable`.',
@@ -104,9 +120,18 @@ export function verifyPrompt(o: { statement: string; doc?: string; proof: string
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-/** Splits an answer into the proof and the Mathlib facts it lists at its end (at most `MAX_FACTS`). */
-export function splitProof(answer: string): { proof: string; facts: string[] } {
-  const text = answer.replace(/\r\n?/g, "\n");
+/** The line that says an answer's direction (`Direction: proof` or `Direction: disproof`), Markdown emphasis allowed. */
+const DIRECTION_LINE = /^[ \t>*#_]*Direction[ \t*_]*:[ \t*_]*(proof|disproof)\b[ \t*_.]*$/im;
+
+/**
+ * Splits an answer into the proof and the Mathlib facts it lists at its end (at most `MAX_FACTS`), and reads its direction: `direction: "disproof"` when
+ * its first `Direction:` line says so (the line is not part of the text); absent for a proof, or for an answer that says no direction.
+ */
+export function splitProof(answer: string): { proof: string; facts: string[]; direction?: "disproof" } {
+  const raw = answer.replace(/\r\n?/g, "\n");
+  const said = DIRECTION_LINE.exec(raw);
+  const text = said === null ? raw : raw.replace(said[0], "").replace(/^\n+/, "");
+  const direction = said?.[1]?.toLowerCase() === "disproof" ? { direction: "disproof" as const } : {};
   const marker = /^[ \t>*#_]*Mathlib facts[ \t*_]*:?[ \t*_]*$/im;
   let at = -1;
   let after = "";
@@ -116,20 +141,22 @@ export function splitProof(answer: string): { proof: string; facts: string[] } {
     at = last.index;
     after = text.slice(last.index + last[0].length);
   }
-  if (at < 0) return { proof: screenSketch(text), facts: [] };
+  if (at < 0) return { proof: screenSketch(text), facts: [], ...direction };
   const facts = after
     .split("\n")
     .map((line) => line.replace(/^[ \t]*(?:[-*•]|\d+[.)])[ \t]*/, "").trim())
     .filter((line) => line !== "")
     .map((line) => oneLine(line).slice(0, 200))
     .slice(0, MAX_FACTS);
-  return { proof: screenSketch(text.slice(0, at)), facts };
+  return { proof: screenSketch(text.slice(0, at)), facts, ...direction };
 }
 
 /** What the loop ends with. */
 export interface InformalOutcome {
   /** The accepted proof, or the last one written; undefined when none was. */
   proof?: string;
+  /** `disproof` when that text argues the statement is false; absent for a proof. */
+  direction?: "disproof";
   facts: string[];
   accepted: boolean;
   /** The `correct` verdicts in a row at the end. */
@@ -177,6 +204,7 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
   const { passes: required, rounds: maxRounds } = o.settings;
   const verdicts: Verdict[] = [];
   let proof: string | undefined;
+  let direction: InformalDirection = "proof";
   let facts: string[] = [];
   let streak = 0;
   let rounds = 0;
@@ -187,6 +215,7 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
   let mode: "generate" | "revise" = "generate";
   const end = (stop: InformalOutcome["stop"], detail?: string): InformalOutcome => ({
     ...(proof !== undefined ? { proof } : {}),
+    ...(proof !== undefined && direction === "disproof" ? { direction } : {}),
     facts,
     accepted: stop === "accepted",
     passes: streak,
@@ -215,7 +244,7 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
     try {
       const request =
         mode === "revise" && proof !== undefined
-          ? { site: SITE_INFORMAL_REVISE, system: GENERATOR_SYSTEM, prompt: revisePrompt({ statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof, findings }) }
+          ? { site: SITE_INFORMAL_REVISE, system: GENERATOR_SYSTEM, prompt: revisePrompt({ statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof, findings, ...(direction === "disproof" ? { direction: "disproof" as const } : {}) }) }
           : {
               site: SITE_INFORMAL_GENERATE,
               system: GENERATOR_SYSTEM,
@@ -228,10 +257,13 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
                 ...(note !== undefined ? { failed: note } : {}),
               }),
             };
-      const written = splitProof((await o.llm.complete(request)).text);
+      const reply: string = (await o.llm.complete(request)).text;
+      const written = splitProof(reply);
       if (written.proof === "") return end("failed", "the model wrote no proof");
       proof = written.proof;
       facts = written.facts;
+      // A revision that says no direction keeps the one it revised; a generation that says none is a proof.
+      direction = written.direction ?? (mode === "revise" && !DIRECTION_LINE.test(reply.replace(/\r\n?/g, "\n")) ? direction : "proof");
     } catch (error) {
       return failure(error) as InformalOutcome;
     }
@@ -242,10 +274,10 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
       let verdict: Verdict;
       let found: string[];
       try {
-        const answer = await (o.llm.completeJson ?? (() => Promise.reject(new Error("the model client cannot answer in JSON"))))<{ verdict: Verdict; findings: string[] }>({
+        const answer: { value: { verdict: Verdict; findings: string[] } } = await (o.llm.completeJson ?? (() => Promise.reject(new Error("the model client cannot answer in JSON"))))<{ verdict: Verdict; findings: string[] }>({
           site: SITE_INFORMAL_VERIFY,
           system: VERIFIER_SYSTEM,
-          prompt: verifyPrompt({ statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), ...(o.firstCases !== undefined ? { firstCases: o.firstCases } : {}), proof }),
+          prompt: verifyPrompt({ statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), ...(o.firstCases !== undefined ? { firstCases: o.firstCases } : {}), proof, ...(direction === "disproof" ? { direction: "disproof" as const } : {}) }),
           schema: VERDICT_SCHEMA as never,
         });
         verdict = answer.value.verdict;
@@ -309,6 +341,8 @@ export function recordInformalProof(
     facts: o.outcome.facts,
     hits: o.hits,
     verifierPrompt: VERIFIER_PROMPT_VERSION,
+    generatorPrompt: GENERATOR_PROMPT_VERSION,
+    ...(o.outcome.direction === "disproof" ? { direction: "disproof" } : {}),
   };
   journal.emit("node.recorded", { nodeId, kind: INFORMAL_PROOF_KIND, claimId: o.claimId, data: data as unknown as Json }, "orchestrator");
   return nodeId;

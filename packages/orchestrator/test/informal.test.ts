@@ -349,6 +349,37 @@ describe("the informal loop, alone", () => {
     assert.equal(checkInformalFirst({ passes: 1, ...({ extra: 1 } as object) }).length, 1);
   });
 
+  it("reads a disproof's direction, judges it as a proof of the negation and keeps the direction through a revision", async () => {
+    const DISPROOF = "Direction: disproof\n\nCounterexample: n = 3. Then n + 0 = 3 and the right side is 4, so the statement fails.";
+    assert.deepEqual(splitProof(`${DISPROOF}${FACTS}`), { proof: "Counterexample: n = 3. Then n + 0 = 3 and the right side is 4, so the statement fails.", facts: ["Nat.add_zero", "Nat.succ_add"], direction: "disproof" });
+    assert.deepEqual(splitProof(`**Direction: proof**\n${PROOF_A}`), { proof: PROOF_A, facts: [] }, "a proof says no direction: absent is a proof");
+    // A disproof, a fixable verdict, a revision that says no direction (it keeps the disproof's), then a pass.
+    const { llm, requests } = scripted([DISPROOF, json("fixable", ["The value of the right side is not shown."]), "Counterexample: n = 3; the right side is 3 + 1 = 4.", json("correct")]);
+    const outcome = await runInformalLoop({ ...base, llm, settings: { passes: 1, rounds: 2 } });
+    assert.equal(outcome.accepted, true);
+    assert.equal(outcome.direction, "disproof");
+    assert.match(requests[0]?.prompt ?? "", /or disprove it if it is false/);
+    assert.match(requests[0]?.prompt ?? "", /Direction: disproof/);
+    assert.match(requests[1]?.prompt ?? "", /judge it as a proof of the negation of the statement/);
+    assert.match(requests[1]?.prompt ?? "", /Redo every computation of its counterexample/);
+    assert.match(requests[2]?.prompt ?? "", /^Revise a disproof of the following theorem/);
+    assert.match(requests[3]?.prompt ?? "", /The disproof:\nCounterexample: n = 3; the right side/);
+    // A proof keeps the proof's prompts and records no direction.
+    const proof = scripted([PROOF_A, json("correct")]);
+    const proved = await runInformalLoop({ ...base, llm: proof.llm, settings: { passes: 1, rounds: 1 } });
+    assert.equal(proved.direction, undefined);
+    assert.match(proof.requests[1]?.prompt ?? "", /^Judge the proof below/);
+  });
+
+  it("shows an accepted disproof as one, with no word of a proof of the statement", () => {
+    const row = [{ node_id: "n1", data: { problemId: "p", accepted: true, passes: 2, required: 2, rounds: 1, verdicts: [], models: { planner: "a", verifier: "b" }, stop: "accepted", proofHash: "h", facts: [], hits: [], direction: "disproof" } }];
+    const read = informalProofOfNodes(row, () => "Counterexample: n = 3.");
+    assert.equal(read?.direction, "disproof");
+    const section = informalSection(read);
+    assert.equal(section?.title, "An informal disproof, checked by 2 verifier passes and not by Lean");
+    assert.match(section?.text ?? "", /concluded that the statement is false/);
+  });
+
   it("looks the facts up with at most five queries and keeps each name once", async () => {
     const queries: string[] = [];
     const names = await lookupFacts(["a", "b", "c", "d", "e", "f", "g"], async (query) => {
@@ -370,5 +401,25 @@ describe("the informal loop, alone", () => {
     assert.match(section?.text ?? "", /H\.x/);
     assert.equal(informalSection(informalProofOfNodes(row({ problemId: "p", accepted: false, passes: 0, proofHash: "h" }), read)), undefined);
     assert.equal(informalSection(undefined), undefined);
+  });
+});
+
+describe("an informal disproof, journaled (direction)", () => {
+  it("journals an accepted disproof with its direction and the prompt versions, and changes no status", async () => {
+    const DISPROOF = "Direction: disproof\n\nCounterexample: n = 3, where the two sides differ.";
+    const { events, faux } = await run([say(DISPROOF), correct(), correct(), correct(), ...failingProver()]);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const data = nodeData(events);
+    assert.equal(data.accepted, true);
+    assert.equal(data.direction, "disproof");
+    assert.equal(data.verifierPrompt, "v3");
+    assert.equal(data.generatorPrompt, "v2");
+    const [problem] = ofType(events, "problem.registered");
+    assert.equal(ofType(events, "claim.status_changed").filter((e) => e.data.claimId === problem?.data.claimId).length, 0);
+  });
+
+  it("records no direction for a proof: a node of the proof direction reads as one of an older run", async () => {
+    const { events } = await run([gen(PROOF_A), correct(), correct(), correct(), ...failingProver()]);
+    assert.equal("direction" in nodeData(events), false);
   });
 });
