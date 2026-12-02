@@ -26,6 +26,9 @@ import { SHORT_PROBES, type TriageResult } from "./triage.ts";
 export const PROGRESS_DEPTH = 5;
 
 /** The kinds of frontier entry that count as Lean progress at the probe: a proved subclaim or `aux_` lemma, a case, a reduction. */
+/** The overrides of the rule's `skip` by the model's `launch` that the gate accepts between two Lean progresses (IS8). */
+export const MAX_OVERRIDES = 2;
+
 const FRONTIER_PROGRESS_KINDS: readonly FrontierKind[] = ["subclaim", "case", "reduction"];
 
 /** The length, in model responses, of the session the mean cost (or the first guess) stands for: a task bounded in turns is priced in proportion (12 is M12's `holeTurns`). */
@@ -93,8 +96,9 @@ const EVIDENCE_CHARS = 300;
  * written and the recorded action comes back with `fresh: false`, so that the caller keeps to what was decided without acting twice on a one-off
  * action. Detectors call it and take the action it returns; it changes no claim.
  */
-export function reportImpasse(journal: Journal, report: ImpasseReport, o: { human?: boolean; log?: (text: string) => void } = {}): { action: ImpasseAction; fresh: boolean } {
-  const known = journal.projection.impasses(report.problemId).find((row) => row.data.kind === report.kind && row.data.claimId === report.claimId);
+export function reportImpasse(journal: Journal, report: ImpasseReport, o: { human?: boolean; log?: (text: string) => void; occurrence?: string } = {}): { action: ImpasseAction; fresh: boolean } {
+  // `occurrence` tells apart the impasses of a kind that repeat on one claim (the gate's overrides): it is a line of the evidence, and a record matches only with it.
+  const known = journal.projection.impasses(report.problemId).find((row) => row.data.kind === report.kind && row.data.claimId === report.claimId && (o.occurrence === undefined || row.data.evidence.includes(o.occurrence)));
   if (known !== undefined) return { action: known.data.action, fresh: false };
   const action = impasseAction(report.kind, o);
   const evidence = report.evidence.map((line) => (line.length <= EVIDENCE_CHARS ? line : `${line.slice(0, EVIDENCE_CHARS - 1)}…`));
@@ -300,6 +304,7 @@ export class BudgetGate {
     const { verdict, undecided } = answer;
     const decide = this.o.decide;
     const site = query.site === "wave" || query.site === "session" ? "budget.wave" : "budget.line";
+    const asks = verdict.action;
     if (undecided === undefined || decide === undefined || decide.backendFor(site) === "off") return { verdict };
     try {
       const go = query.site === "wave" ? "widen" : "launch";
@@ -315,6 +320,18 @@ export class BudgetGate {
       });
       const action = decision.answer === "launch" ? go : decision.answer === "skip" ? "skip" : undefined;
       if (action === undefined) return { verdict };
+      // IS8: the rule's `skip` wins over the model's `launch` unless the frontier changed since the last skip (and the overrides are not used up).
+      if (asks === "skip" && action !== "skip") {
+        const refusal = this.refuseOverride();
+        if (refusal !== undefined) {
+          return { verdict: { ...verdict, reason: `${verdict.reason}; ${site} answered ${String(decision.answer)} (${decision.backend}) and the rule's skip stands: ${refusal}` }, decisionId: decision.decisionId };
+        }
+        reportImpasse(
+          this.o.journal,
+          { problemId: this.o.problemId, claimId: this.o.claimId, kind: "gate_override", evidence: [`override by decision ${decision.decisionId}`, `${site} answered ${String(decision.answer)} against the rule's skip (${verdict.reason}); ${this.o.journal.projection.impasses(this.o.problemId).filter((r) => r.data.kind === "gate_override").length} earlier override(s)`] },
+          { occurrence: `override by decision ${decision.decisionId}`, log: this.o.log },
+        );
+      }
       return {
         verdict: {
           ...verdict,
@@ -399,6 +416,36 @@ export class BudgetGate {
       { prover: "p1", session: last.iteration + 1 },
     );
     return { capUsd: extensionUsd };
+  }
+
+  /**
+   * The place in the journal of the newest Lean progress of the problem (IS8): a finished attempt whose check passed or typed every step, and an entry of
+   * the frontier that is a subclaim, a case or a reduction, evidence aside (a hole proved is one of those). Undefined: none. The ladder's measure
+   * (`leanProgress`) has no place in the journal and is not read here.
+   */
+  private lastProgressSeq(): number | undefined {
+    const seqs: number[] = [];
+    const projection = this.o.journal.projection;
+    for (const id of this.o.attemptIds()) {
+      const row = projection.attempt(id);
+      if (row?.finished_seq == null) continue;
+      if (row.outcome === "valid" || (row.outcome === "invalid" && failureDepth(row.failure_class ?? undefined) >= PROGRESS_DEPTH)) seqs.push(row.finished_seq);
+    }
+    for (const e of this.o.frontierEntries?.() ?? []) if (!e.evidence && FRONTIER_PROGRESS_KINDS.includes(e.kind)) seqs.push(e.seq);
+    return seqs.length === 0 ? undefined : Math.max(...seqs);
+  }
+
+  /**
+   * Why the model's `launch` may not override the rule's `skip` (IS8), or undefined when it may. A `launch` must name a frontier change since the last
+   * skip: Lean progress, a frontier entry or a hole proved after the problem's last skipped gate answer. The model's answer carries no structured reason, so the
+   * data decides, not its text. And after two overrides with no Lean progress since the last of them, none is accepted.
+   */
+  private refuseOverride(): string | undefined {
+    const progress = this.lastProgressSeq();
+    const lastSkip = this.o.journal.projection.gates({ problemId: this.o.problemId }).filter((g) => g.action === "skip").at(-1)?.seq;
+    if (progress === undefined || (lastSkip !== undefined && progress <= lastSkip)) return "no Lean progress and no new frontier entry since the last skip";
+    const overrides = this.o.journal.projection.impasses(this.o.problemId).filter((r) => r.data.kind === "gate_override" && r.seq > progress).length;
+    return overrides >= MAX_OVERRIDES ? `${overrides} overrides since the last Lean progress: the next is refused` : undefined;
   }
 
   /** The Lean progress since the problem began: the ladder's measure, else the depth of the probe's check. Undefined: none. */
