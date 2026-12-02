@@ -4,7 +4,7 @@ import { Atms } from "./atms.ts";
 import { completeDerivations, realize, revokeUnsupported } from "./realize.ts";
 import { graphQuery, parseGraphQuery, renderSubgraph, ShortIds } from "./query.ts";
 import { DERIVATION_KIND, type DerivationRecord, GraphState } from "./state.ts";
-import { createTwin, recordTwinWork, runTwin, type Twin, type TwinEnd, twinSettled, twinWorkOf } from "./twin.ts";
+import { createTwin, recheckTwin, recordTwinWork, runTwin, type Twin, type TwinEnd, twinSettled, twinWorkOf } from "./twin.ts";
 
 /** The node kind in which the line records the twin of a problem's claim (documentation/graph.md). */
 export const TWIN_KIND = "twin";
@@ -198,7 +198,9 @@ export function createM2Line(): Line {
     const check = { memory: problem.memory, validate: problem.validate, header: work.header, log: problem.log };
 
     if (twinNode !== undefined) {
-      const known = twinNode.data;
+      let known = twinNode.data;
+      // A twin whose edge check failed (a Lean server error, say) is checked again when it is read again, a few times in the run at most.
+      if (!known.checked) await soft(problem, "the twin's edge", async () => { known = await recheckTwin(check, twinNode); });
       work.twin = { claimId: problem.claimId, negationId: known.negationId, edgeId: known.edgeId, checked: known.checked };
       work.twinNodeId = twinNode.nodeId;
       work.recorded = problem.memory.nodes(TWIN_KIND, { claimId: problem.claimId }).some((node) => (node.data as Partial<TwinRecord>).negationId === known.negationId);

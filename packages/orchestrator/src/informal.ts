@@ -1,5 +1,5 @@
 import { type BlobStore, type Journal, type Json, newId, type Projection } from "@seshat/core";
-import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recordTwinWork, redirectedTwin, twinWorkOf } from "@seshat/graph";
+import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recheckTwin, recordTwinWork, redirectedTwin, twinWorkOf } from "@seshat/graph";
 import { JsonAnswerError, type Llm } from "@seshat/lines";
 import type { ImpasseReport } from "./budget-gate.ts";
 import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
@@ -359,7 +359,8 @@ export function hasInformalProof(p: Projection, claimId: string, problemId: stri
 /**
  * The detector of a false target (plan changes IS1 and IS0, documentation/informal.md, "A disproof"): after an accepted informal disproof it makes the
  * claim's twin once, M2's (`createTwin`: the negation as a claim of its own, linked by a `negation_of` edge whose link lemma Lean checks), recorded as
- * M2 records it (`twin_work`), so that M2, when the run has it, takes it up, a resumed run finds it and nothing makes it twice. It returns the impasse
+ * M2 records it (`twin_work`), so that M2, when the run has it, takes it up, a resumed run finds it and nothing makes it twice; a twin it finds with
+ * its edge unchecked has the edge checked again (`recheckTwin`, a few times in a run at most). It returns the impasse
  * to report when the target is false, an accepted disproof whose twin Lean linked (`disproofTwin`), and undefined otherwise: a problem without an
  * accepted disproof is left alone. It only reports: the policy table gives the action, and the run takes it. No status changes here: a proof of the
  * negation refutes the claim only through `validate`, the certifier and the propagation rule `negation_of/proved`.
@@ -367,10 +368,14 @@ export function hasInformalProof(p: Projection, claimId: string, problemId: stri
 export async function detectFalseTarget(o: EdgeCheckOptions & { claimId: string; problemId: string }): Promise<ImpasseReport | undefined> {
   const nodes = (kind: string) => o.memory.nodes(kind, { claimId: o.claimId });
   if (!informalDisproof(nodes, o.problemId)) return undefined;
-  if (twinWorkOf(nodes, o.problemId) === undefined) {
+  const known = twinWorkOf(nodes, o.problemId);
+  if (known === undefined) {
     const twin = await createTwin(o, o.claimId);
     recordTwinWork(o.memory, o.problemId, twin);
     o.log?.(`the informal step found the statement likely false: its negation is claim ${twin.negationId}, whose negation_of edge is ${twin.checked ? "lean_checked" : "not checked"}`);
+  } else if (!known.data.checked) {
+    // Read again with its edge unchecked (a Lean server error, say): checked again, a few times in the run at most.
+    await recheckTwin(o, known);
   }
   const twin = disproofTwin(nodes, o.problemId);
   if (twin === undefined) return undefined;

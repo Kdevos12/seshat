@@ -47,6 +47,8 @@ export interface TwinWork {
   end: TwinEnd | "pending";
   /** Model calls the side has made. */
   tries: number;
+  /** The checks of the `negation_of` edge made so far (`recheckTwin`); absent: one, the check at the twin's creation. */
+  edgeChecks?: number;
 }
 
 export function isTwinWork(data: unknown): data is TwinWork {
@@ -68,6 +70,26 @@ export function twinWorkOf(nodes: ClaimNodes, problemId: string): { nodeId: stri
 export function recordTwinWork(memory: MemoryStore, problemId: string, twin: Twin): string {
   const record: TwinWork = { problemId, negationId: twin.negationId, edgeId: twin.edgeId, checked: twin.checked, end: "pending", tries: 0 };
   return memory.recordNode({ kind: TWIN_WORK_KIND, claimId: twin.claimId, data: { ...record } }).nodeId;
+}
+
+/** How many times a twin's edge is checked again after its first check, in a run (counted in its `twin_work` node: a resumed run counts the earlier ones). */
+export const TWIN_EDGE_RETRIES = 3;
+
+/**
+ * Checks again the `negation_of` edge of a twin that is not `lean_checked` (documentation/graph.md, "The twin"): a check that Lean could not answer (a
+ * server error) would otherwise leave the twin unchecked for good, and an unchecked twin propagates nothing and redirects nothing. Called where the
+ * twin is read again (the run's false-target detector at each problem start, M2's `begin`), at most `TWIN_EDGE_RETRIES` times in a run, the count
+ * journaled in the node (`edgeChecks`). It reuses `checkEdge`, and only the edge's status changes. Returns the twin as it now stands.
+ */
+export async function recheckTwin(o: EdgeCheckOptions, node: { nodeId: string; data: TwinWork }): Promise<TwinWork> {
+  const twin = node.data;
+  const checks = twin.edgeChecks ?? 1;
+  if (twin.checked || checks > TWIN_EDGE_RETRIES) return twin;
+  const check = await checkEdge(o, twin.edgeId);
+  const patch = { checked: check.checked, edgeChecks: checks + 1 };
+  o.memory.updateNode(node.nodeId, patch, check.checked ? `the twin's negation_of edge passed on check ${checks + 1}` : `check ${checks + 1} of the twin's negation_of edge failed: ${check.reason}`);
+  o.log?.(`twin: check ${checks + 1} of the negation_of edge of claim ${twin.negationId}: ${check.checked ? "lean_checked" : `not checked (${check.reason})`}`);
+  return { ...twin, ...patch };
 }
 
 /** Whether the problem's newest informal result (`informal_proof` node) is an accepted disproof: an argument, not checked by Lean, that its claim is false. */

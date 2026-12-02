@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CertificationResult, HarnessEvent, LeanCertifier } from "@seshat/core";
+import { join } from "node:path";
+import { type CertificationResult, type HarnessEvent, type LeanCertifier, readEvents } from "@seshat/core";
 import { createM2Line } from "@seshat/graph";
 import { createM12Line } from "@seshat/scheduler";
 import { liftAnswer } from "./lift-helpers.ts";
@@ -18,6 +19,10 @@ const PROOF = "Proof. Step 1: zero is a right identity. Step 2: commute.";
 const verdict = say(JSON.stringify({ verdict: "correct", findings: ["The computation of both sides at n = 3 is right."] }));
 const informal = (text: string) => [say(text), verdict, verdict, verdict];
 const draftOf = (proof: string) => say(JSON.stringify({ proof }));
+/** A Lean that cannot be reached for a twin's link lemma (a statement with `↔`): each such check is a server error. */
+const outage = () => new DemoLean((code) => (code.includes("↔") ? { error: { status: "server_error", message: "the Lean server is down" } } : liftAnswer(code)));
+const linkChecks = (lean: DemoLean) => lean.calls.filter((c) => c.code.includes("↔")).length;
+const readJournal = (dir: string) => readEvents(join(dir, "journal.jsonl"));
 /** A prover session that does not solve: one failing check, then its notes. */
 const failing = () => [check("exact bad"), say("Notes.")];
 
@@ -41,14 +46,14 @@ function certifier(): { certifier: LeanCertifier; requests: number[] } {
   };
 }
 
-async function run(responses: unknown[], o: { certifier?: LeanCertifier; log?: (line: string) => void } = {}) {
+async function run(responses: unknown[], o: { certifier?: LeanCertifier; log?: (line: string) => void; lean?: DemoLean } = {}) {
   return await demoRun({
     lines: { M12: createM12Line() },
     config: {
       lines: ["M12"], provers: 1, sessions: 1, informalFirst: {}, triage: true, longProof: {},
       lineOptions: { M12: { blueprints: true, refine: false, holeSessions: 1, rounds: 1, ageRatio: 1, weightRatio: 0, maxInnerTasks: 0 } },
     },
-    lean: new DemoLean(liftAnswer),
+    lean: o.lean ?? new DemoLean(liftAnswer),
     responses: responses as never,
     ...(o.certifier !== undefined ? { certifier: o.certifier } : {}),
     ...(o.log !== undefined ? { log: o.log } : {}),
@@ -187,6 +192,67 @@ describe("an informal disproof turns the work to the negation", () => {
     assert.equal(twin?.negationId, (nodes(resumed.events, "twin_work")[0] as { negationId?: string }).negationId);
   });
 
+  it("an unchecked twin edge is checked again when the twin is read again, then the work turns to the negation", { timeout: 60000 }, async () => {
+    // Lean cannot be reached for the link lemma: the twin is made with its edge unchecked, so no impasse and no redirect.
+    const down = outage();
+    const whole = await run([...informal(DISPROOF), ...failing()], { lean: down });
+    assert.equal(whole.faux.getPendingResponseCount(), 0);
+    assert.ok(linkChecks(down) > 0);
+    const [made] = nodes(whole.events, "twin_work") as Array<{ checked: boolean; edgeChecks?: number }>;
+    assert.equal(made?.checked, false);
+    assert.equal(ofType(whole.events, "impasse.detected").length, 0);
+    assert.equal(ofType(whole.events, "attempt.started")[0]?.data.role, undefined, "the prover stayed on the claim");
+    // The next process reads the twin again (a resume, a consortium or campaign turn): the edge is checked again, and Lean now answers.
+    const cut = killedAt(whole.dir, (e) => e.type === "problem.finished");
+    const draftPrompts: string[] = [];
+    const resumed = await demoResume({
+      dir: cut,
+      bench: whole.bench,
+      lines: { M12: createM12Line() },
+      lean: new DemoLean(liftAnswer),
+      responses: [((c: Context) => { draftPrompts.push(sessionPromptOf(c)); return draftOf("exact neg_ok"); }) as never] as never,
+    });
+    assert.equal(resumed.faux.getPendingResponseCount(), 0);
+    const updates = ofType(resumed.events, "node.updated").filter((e) => (e.data.patch as { edgeChecks?: number }).edgeChecks !== undefined).map((e) => e.data.patch);
+    assert.deepEqual(updates, [{ checked: true, edgeChecks: 2 }]);
+    assert.deepEqual(ofType(resumed.events, "impasse.detected").map((e) => [e.data.kind, e.data.action]), [["false_target", "redirect"]]);
+    assert.match(draftPrompts[0] ?? "", /theorem target [^\n]*¬/, "M12 drafts the negation once the twin is linked");
+  });
+
+  it("an unchecked edge is checked again a few times in a run, no more", { timeout: 120000 }, async () => {
+    const down = outage();
+    const whole = await run([...informal(DISPROOF), ...failing()], { lean: down });
+    let dir = whole.dir;
+    const counts: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      dir = killedAt(dir, (e) => e.type === "problem.finished");
+      const lean = outage();
+      const again = await demoResume({ dir, bench: whole.bench, lines: { M12: createM12Line() }, lean, responses: [] });
+      assert.equal(again.faux.getPendingResponseCount(), 0);
+      counts.push(linkChecks(lean) > 0 ? 1 : 0);
+    }
+    // Three checks again after the first, one per process that read the twin; the fourth process checks nothing.
+    assert.deepEqual(counts, [1, 1, 1, 0]);
+    const final = ofType(readJournal(dir), "node.updated").map((e) => (e.data.patch as { edgeChecks?: number }).edgeChecks).filter((n) => n !== undefined);
+    assert.deepEqual(final, [2, 3, 4]);
+  });
+
+  it("line M2 checks its twin's edge again when it reads the twin again", { timeout: 60000 }, async () => {
+    const config = {
+      lines: ["M2"], provers: 1, sessions: 1,
+      lineOptions: { M2: { twinTries: 0 } },
+    };
+    const whole = await demoRun({ lines: { M2: createM2Line() }, config: config as never, lean: outage(), responses: failing() as never });
+    assert.equal(whole.faux.getPendingResponseCount(), 0);
+    assert.equal((nodes(whole.events, "twin_work")[0] as { checked?: boolean } | undefined)?.checked, false);
+    const cut = killedAt(whole.dir, (e) => e.type === "problem.finished");
+    const resumed = await demoResume({ dir: cut, bench: whole.bench, lines: { M2: createM2Line() }, lean: new DemoLean(liftAnswer), responses: [] });
+    const [twinWork] = nodes(resumed.events, "twin_work") as Array<{ edgeId: string }>;
+    assert.ok(ofType(resumed.events, "edge.status_changed").some((e) => e.data.edgeId === twinWork?.edgeId && e.data.to === "lean_checked"), "the edge passed on the check again");
+    const updates = ofType(resumed.events, "node.updated").filter((e) => (e.data.patch as { edgeChecks?: number }).edgeChecks !== undefined).map((e) => [e.actor, e.data.patch]);
+    assert.deepEqual(updates, [["line:M2", { checked: true, edgeChecks: 2 }]], "M2 rechecked it, once, and keeps the count in the twin's node");
+  });
+
   it("a proof leaves everything as it was: no twin, no negation, the draft against the claim and the briefing without a word of a negation", { timeout: 60000 }, async () => {
     const draftPrompts: string[] = [];
     const proverPrompts: string[] = [];
@@ -237,7 +303,8 @@ describe("an informal disproof turns the work to the negation", () => {
 
   it("a resumed run reads the impasse back: no second one, and the work stays on the negation", { timeout: 60000 }, async () => {
     const whole = await run([...informal(DISPROOF), draftOf("exact neg_ok")]);
-    const cut = killedAt(whole.dir, (e) => e.type === "impasse.detected");
+    // Cut right after the impasse was journaled: the resumed run finds it.
+    const cut = killedAt(whole.dir, whole.events.findIndex((e) => e.type === "impasse.detected") + 1);
     const draftPrompts: string[] = [];
     const resumed = await demoResume({
       dir: cut,
