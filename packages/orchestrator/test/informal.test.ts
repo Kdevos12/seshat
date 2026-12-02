@@ -353,6 +353,11 @@ describe("the informal loop, alone", () => {
     const DISPROOF = "Direction: disproof\n\nCounterexample: n = 3. Then n + 0 = 3 and the right side is 4, so the statement fails.";
     assert.deepEqual(splitProof(`${DISPROOF}${FACTS}`), { proof: "Counterexample: n = 3. Then n + 0 = 3 and the right side is 4, so the statement fails.", facts: ["Nat.add_zero", "Nat.succ_add"], direction: "disproof" });
     assert.deepEqual(splitProof(`**Direction: proof**\n${PROOF_A}`), { proof: PROOF_A, facts: [] }, "a proof says no direction: absent is a proof");
+    // The direction line is cut by its place: the same words earlier, inside a line of the text, are kept.
+    assert.deepEqual(
+      splitProof("Note: the label Direction: disproof comes next.\nDirection: disproof\nCounterexample: n = 3."),
+      { proof: "Note: the label Direction: disproof comes next.\n\nCounterexample: n = 3.", facts: [], direction: "disproof" },
+    );
     // A disproof, a fixable verdict, a revision that says no direction (it keeps the disproof's), then a pass.
     const { llm, requests } = scripted([DISPROOF, json("fixable", ["The value of the right side is not shown."]), "Counterexample: n = 3; the right side is 3 + 1 = 4.", json("correct")]);
     const outcome = await runInformalLoop({ ...base, llm, settings: { passes: 1, rounds: 2 } });

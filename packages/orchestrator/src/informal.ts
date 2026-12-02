@@ -131,7 +131,8 @@ const DIRECTION_LINE = /^[ \t>*#_]*Direction[ \t*_]*:[ \t*_]*(proof|disproof)\b[
 export function splitProof(answer: string): { proof: string; facts: string[]; direction?: "disproof" } {
   const raw = answer.replace(/\r\n?/g, "\n");
   const said = DIRECTION_LINE.exec(raw);
-  const text = said === null ? raw : raw.replace(said[0], "").replace(/^\n+/, "");
+  // The matched line itself is cut out, by its place: the same words earlier in a line of the text stay as they were.
+  const text = said === null ? raw : `${raw.slice(0, said.index)}${raw.slice(said.index + said[0].length)}`.replace(/^\n+/, "");
   const direction = said?.[1]?.toLowerCase() === "disproof" ? { direction: "disproof" as const } : {};
   const marker = /^[ \t>*#_]*Mathlib facts[ \t*_]*:?[ \t*_]*$/im;
   let at = -1;
