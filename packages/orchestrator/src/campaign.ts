@@ -2,16 +2,18 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type HarnessEvent, Journal, Projection, readEvents } from "@seshat/core";
 import { frontier, type FrontierOptions, frontierScore, MemoryStore } from "@seshat/memory";
-import { type CampaignConfig, DEFAULT_SPIRAL_TURNS, readCampaignConfig } from "./campaign-config.ts";
+import { type CampaignConfig, DEFAULT_PLATEAU_SHARE, DEFAULT_SPIRAL_TURNS, readCampaignConfig } from "./campaign-config.ts";
 import { type DigestContext, renderDigest, scoresByTurn, writeDigest } from "./campaign-digest.ts";
 import { acquireLock, backoffMinutes, beat } from "./campaign-watch.ts";
 import { DEFAULT_DEAD_ENDS } from "./dossier.ts";
 import { retirementOf } from "./dossier-build.ts";
-import { decidePlateau, modeOfTurn, type PlateauContext, spiralOf } from "./plateau.ts";
+import { decidePlateau, modeOfTurn, type PlateauContext, proportionalPlateau, spiralOf } from "./plateau.ts";
 import { writeResult } from "./result.ts";
 import { sleepFor } from "./offpeak.ts";
 import { usageLimitError } from "./provider-errors.ts";
 import { consortiumOf } from "./consortium.ts";
+import { type ImpasseReport, reportImpasse } from "./budget-gate.ts";
+import { impasseAction } from "@seshat/scheduler";
 import { frontierOptionsOfEvents } from "./frontier-view.ts";
 import type { RunResult } from "./run.ts";
 import { answersSince, turnRecords, type TurnLimit } from "./turns.ts";
@@ -117,7 +119,7 @@ export function readCampaign(dir: string): CampaignView | undefined {
 }
 
 /** What the journal says about the end of the campaign, or `undefined` when it goes on. */
-export function endOf(view: CampaignView, o: { now: number }): { reason: CampaignStop; detail: string } | undefined {
+export function endOf(view: CampaignView, o: { now: number }): { reason: CampaignStop; detail: string; impasse?: ImpasseReport } | undefined {
   const { p, events } = view;
   const settled = p.problems().find((row) => ["proved", "refuted"].includes(p.claim(row.claim_id)?.status ?? "open"));
   if (settled !== undefined && view.finished) {
@@ -139,6 +141,19 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   const cycles = spiralOf(events, scores);
   if (cycles !== undefined) {
     return { reason: "spiral", detail: `the ${cycles.turns} turns of two full cycles of the five modes spent $${cycles.usd.toFixed(4)} and the frontier did not grow: out of reach at this budget, here is what is established` };
+  }
+  // IS6: a share of the campaign's dollar cap spent without the frontier growing is a `plateau` impasse, whichever rule comes first.
+  const share = view.settings.plateauShare ?? DEFAULT_PLATEAU_SHARE;
+  const dry = proportionalPlateau(scores, view.runUsd, share);
+  const row = p.problems()[0];
+  if (dry !== undefined && row !== undefined) {
+    const human = consortiumOf(events) !== undefined;
+    const spent = `$${dry.usd.toFixed(4)} (${share * 100}% of the cap of $${dry.capUsd} is $${(share * dry.capUsd).toFixed(4)}) were spent and the frontier did not grow`;
+    return {
+      reason: "spiral",
+      detail: `${spent}: a plateau impasse (${impasseAction("plateau", { human })}${human ? ": the team is asked" : ""}), out of reach at this budget, here is what is established`,
+      impasse: { problemId: row.problem_id, claimId: row.claim_id, kind: "plateau", evidence: [`no Lean progress: the frontier did not grow over $${dry.usd.toFixed(4)}, ${share * 100}% of the cap of $${dry.capUsd}`] },
+    };
   }
   let count = 0;
   for (let i = scores.length - 1; i >= 0; i--) {
@@ -252,7 +267,14 @@ export async function runCampaign(o: CampaignOptions): Promise<CampaignEnd> {
     release();
   }
 
-  function stop(view: CampaignView, end: { reason: CampaignStop; detail: string }): CampaignEnd {
+  function stop(view: CampaignView, end: { reason: CampaignStop; detail: string; impasse?: ImpasseReport }): CampaignEnd {
+    if (end.impasse !== undefined) {
+      const report = end.impasse;
+      const human = consortiumOf(view.events) !== undefined;
+      pending.add((journal) => {
+        reportImpasse(journal, report, { human, log });
+      });
+    }
     const f = frontierSummary(view);
     const turns = view.p.turns().ended;
     const usd = view.p.totalSpend().usd;

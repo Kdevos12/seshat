@@ -562,7 +562,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
   },
   campaign: {
     group: "human",
-    type: "{ usdPerDay?: number > 0, until?: ISO time, spiralTurns?: integer >= 1, dossierTokens?: integer >= 1, deadEnds?: integer >= 1, reflect?: boolean, plateauUsd?: number > 0, preset?: \"long\" }",
+    type: "{ usdPerDay?: number > 0, until?: ISO time, spiralTurns?: integer >= 1, dossierTokens?: integer >= 1, deadEnds?: integer >= 1, reflect?: boolean, plateauUsd?: number > 0, plateauShare?: number in (0, 1], preset?: \"long\" }",
     default: "absent (no daily cap, no end time, the guard at 8 turns)",
     summary: "The pacing and the guard of a campaign (`harness campaign`): the dollars a UTC day may spend (a turn ends when the day's spend reaches it, the next waits for the next day), the wall-clock end, and the number of turns in a row that spend without the frontier growing that end it as `spiral`. Goes with `horizon` `campaign`.",
     cli: ["usd-per-day", "until", "spiral-turns", "long"],
@@ -579,6 +579,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
       "deadEnds (integer, 12): dead-end items in view before the least active half of the rest is retired",
       "reflect (boolean, false): one reflection call a turn, $0.25 in all for the run, proposes dead-end items (site `campaign.reflect`)",
       "plateauUsd (number, 10% of the allowance): spend without frontier growth that changes the plateau mode",
+      "plateauShare (number in (0, 1], 0.25): the share of the run's allowance that may be spent without frontier growth before a `plateau` impasse ends the campaign as `spiral`",
       "preset (\"long\", absent): the preset the campaign began with (`--long`, [campaign.md](campaign.md#long-proofs---long)); recorded so that a resume keeps it",
     ],
   },
