@@ -159,6 +159,27 @@ describe("an informal disproof turns the work to the negation", () => {
     assert.equal(twin?.negationId, (nodes(events, "twin_work")[0] as { negationId?: string }).negationId, "M2's final record is of the same twin");
   });
 
+  it("a resumed run with line M2 takes the run's twin up and makes no second one", { timeout: 60000 }, async () => {
+    const lines = () => ({ M2: createM2Line(), M12: createM12Line() });
+    const whole = await demoRun({
+      lines: lines(),
+      config: {
+        lines: ["M2", "M12"], provers: 1, sessions: 1, informalFirst: {}, triage: true, longProof: {},
+        lineOptions: { M2: { twinTries: 0 }, M12: { blueprints: true, refine: false, holeSessions: 1, rounds: 1, ageRatio: 1, weightRatio: 0, maxInnerTasks: 0 } },
+      },
+      lean: new DemoLean(liftAnswer),
+      responses: [...informal(DISPROOF), draftOf("exact bad"), ...failing()] as never,
+    });
+    // Cut right after the run recorded the twin, before M2 began.
+    const cut = killedAt(whole.dir, (e) => e.type === "node.recorded" && e.data.kind === "twin_work");
+    const resumed = await demoResume({ dir: cut, bench: whole.bench, lines: lines(), lean: new DemoLean(liftAnswer), responses: [draftOf("exact bad"), ...failing()] as never });
+    assert.equal(resumed.faux.getPendingResponseCount(), 0);
+    assert.equal(nodes(resumed.events, "twin_work").length, 1, "the twin is not made again");
+    assert.equal(ofType(resumed.events, "edge.added").filter((e) => e.data.kind === "negation_of").length, 1);
+    const [twin] = nodes(resumed.events, "twin");
+    assert.equal(twin?.negationId, (nodes(resumed.events, "twin_work")[0] as { negationId?: string }).negationId);
+  });
+
   it("a proof leaves everything as it was: no twin, no negation, the draft against the claim and the briefing without a word of a negation", { timeout: 60000 }, async () => {
     const draftPrompts: string[] = [];
     const proverPrompts: string[] = [];
