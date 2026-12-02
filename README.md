@@ -136,7 +136,7 @@ For questions and discussion, join the [Discord server](https://discord.gg/4Dbcn
 
 ## Citing Seshat
 
-If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or "Cite this repository" on GitHub). [CHANGELOG.md](CHANGELOG.md) lists what each version changed. Every release is archived on Zenodo: [10.5281/zenodo.24354662](https://doi.org/10.5281/zenodo.24354662) always points to the latest version, and each version has its own DOI on that page ([10.5281/zenodo.24354663](https://doi.org/10.5281/zenodo.24354663) is 1.0.0-beta.1).
+If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or "Cite this repository" on GitHub). [CHANGELOG.md](CHANGELOG.md) lists what each version changed. Every release is archived on Zenodo: [10.5281/zenodo.24354662](https://doi.org/10.5281/zenodo.24354662) always points to the latest version, and each version has its own DOI on that page ([10.5281/zenodo.24354663](https://doi.org/10.5281/zenodo.24354663) is 1.0.0-beta.1, [10.5281/zenodo.24559580](https://doi.org/10.5281/zenodo.24559580) is 1.0.0-beta.2).
 
 ```bibtex
 @software{devos2026seshat,
