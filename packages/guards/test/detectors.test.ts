@@ -21,6 +21,17 @@ describe("StreakCounter", () => {
 });
 
 describe("the strategy loop", () => {
+  it("never counts a check refused before Lean ran it as progress, even the first (IS5)", () => {
+    const watch = new SessionWatch();
+    const found = script(watch, [
+      ["induction", at(0, 0, 1), 200, { failureClass: "refused" }],
+      ["induction", at(0, 0, 1), 200, { failureClass: "refused" }],
+      ["induction", at(0, 0, 1), 200, { failureClass: "refused" }],
+    ]);
+    assert.equal(watch.best, undefined, "a refused check is never the session's best state");
+    assert.equal(found.at(-1)?.kind, "strategy_loop", "three refused checks with one strategy, and no progress: the third is the loop");
+  });
+
   it("stops a session at the third check in a row with one strategy and no Lean progress (its fourth: the first always goes further than nothing)", () => {
     const found = script(new SessionWatch(), [
       ["induction", at(4)],

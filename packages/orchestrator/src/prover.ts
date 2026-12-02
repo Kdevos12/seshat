@@ -1,13 +1,14 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, CacheRetention, Model, Models } from "@earendil-works/pi-ai";
 import type { HostTactics } from "@seshat/classical";
-import { type AttemptCarry, type AttemptOutcome, type BlobStore, type Journal, type Json, newId, type Provenance, SITE_PROVER_SESSION, type Submission, type ValidationReport } from "@seshat/core";
+import { type AttemptCarry, type AttemptOutcome, type BlobStore, type ImpasseKind, type Journal, type Json, newId, type Provenance, SITE_PROVER_SESSION, type Submission, type ValidationReport } from "@seshat/core";
 import type { LeanSearchPush } from "@seshat/lean-search";
 import type { AttemptAnnotation } from "@seshat/lines";
 import { classifyFailure, type FailureClass, frontier as frontierOf, frontierCardLines, type FrontierOptions, MemoryStore, recordAcceptedLemmas, stateCard } from "@seshat/memory";
 import { type ConsultConfig, CONSULT_TOOL, consultTool } from "./consult.ts";
 import { pageForSession } from "./consolidation-show.ts";
 import { chargedTotals, type Ledger } from "./budget.ts";
+import { reportImpasse } from "./budget-gate.ts";
 import { failureClass, formatCheck } from "./feedback.ts";
 import type { OpenedSession, ProblemLines, SessionInfo } from "./line-runtime.ts";
 import type { PriceBook } from "./prices.ts";
@@ -433,6 +434,15 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         ...(o.maskOldChecks === true ? { maskOldChecks: true } : {}),
         ...(o.sorryBattery !== undefined ? { sorryBattery: sessionSorryBattery(journal, workbench, attemptId, o.sorryBattery) } : {}),
         ...(o.leanSearch !== undefined ? { appendToCheck: (o.leanSearch as LeanSearchPush).forSession() } : {}),
+        // Checks refused in a row (IS5) are an impasse of this session, journaled once with the attempt as its occurrence; the table's action is taken.
+        ...(workbench.problemId !== undefined
+          ? {
+              impasse: (report: { kind: ImpasseKind; evidence: readonly string[] }) => {
+                const occurrence = `attempt ${attemptId}`;
+                return reportImpasse(journal, { problemId: workbench.problemId as string, claimId: workbench.claimId, kind: report.kind, evidence: [...report.evidence, occurrence] }, { occurrence }).action;
+              },
+            }
+          : {}),
       });
     } catch (error) {
       // The harness failed in the session. What the session was charged before it failed is spent, and the

@@ -155,7 +155,8 @@ makes the claim a candidate is never stopped.
 
 **Lean progress** is `improves` of `@seshat/memory` ([the depth of a check](m1-identity-memory.md#how-far-a-check-got)):
 a deeper failure, or the same depth with fewer errors, or with as many errors and fewer holes
-(a closed subgoal), than the best check of the session so far.
+(a closed subgoal), than the best check of the session so far. A check refused before Lean ran it (the class `refused`) is never
+progress and never the session's best state, even as the session's first check (plan change IS5, [m0-loop.md](m0-loop.md#refused-checks)).
 
 | Detector | Stops the session when | Option |
 |---|---|---|

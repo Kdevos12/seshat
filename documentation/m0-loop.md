@@ -318,6 +318,33 @@ option is off in `harness run` and on in `harness solve`'s defaults set `v2` ([q
 
 A session with a tool besides `lean_check` and `lean_edit` (`lean.lsp`, `lean.search`, any `--tool`) can spend its turns looking: in two real runs on 2026-11-13, 15 of 24 and 6 of 12 prover sessions never called `lean_check`, and progress, the budget gate and the ladder are measured on checks. The session therefore counts its model turns since its last `lean_check` or `lean_edit` (or since its start). When `TURNS_BEFORE_CHECK` (6) turns have passed without one, or when the session has `TURNS_LEFT_TO_CHECK` (2) turns left, this one included, and has made no check, every such tool answers, without being called: "Submit your file now with lean_check (AUX and PROOF, with `sorry` for what is not proved yet): until you do, only lean_check and lean_edit answer." The answer is an error result of the tool, journaled like any other tool answer; a check resets the count and the tools answer again. A session with only `lean_check` and `lean_edit` is unchanged, and so is the prover's system prompt. The tool `previous_attempt` of a cold restart ([runs.md](runs.md#restarts)) explores in the same way. A hole session names its `hole_verdict` as an ending tool (`SessionOptions.endingTools`): it is neither counted nor refused. The guard of `lean.lsp` (8 calls without a check, [lean-lsp.md](lean-lsp.md)) stays; in practice the guard of the turns is the first to answer unless a turn makes several calls (`orchestrator/test/turn-guard.test.ts`).
 
+### Refused checks
+
+Plan change IS5, Ruling 49. A check the harness refuses before Lean runs it is no check: in run 7, 25 of the 283 checks of hole sessions were refused because the
+AUX region held `#check`, `example`, `open`, `import` or a name without the `aux_` prefix, and run 4's sessions spent turns the same way. The session counts
+**refused checks in a row** (`runSession`): a `lean_check` or `lean_edit` whose file the screen refused (the validator's structural checks, a marker line: a
+report with no `leanStatus`, "Refused before Lean ran"), one a line's `beforeCheck` refused ("Not checked (line …)"), and a turn whose exploring tools the
+session refused because a check was due (the answers of [Exploring is not checking](#exploring-is-not-checking) and of the `lean.lsp` guard), counted once for
+the turn however many calls it made. A check the team vetoed is neither counted nor a reset. A check that Lean ran (whatever it said, a timeout included) ends
+the row.
+
+- At the second refused check in a row (`REFUSED_CHECKS_QUOTE`), the answer of that check ends with the **rule that refused it, quoted** (its reasons, or the
+  line's words), that a refused check counts as no progress, and that one more ends the session (`refusedRuleNotice`). This is said **once in a session**; an
+  exploring tool's answer is its rule, whole, every time, so nothing is added to it.
+- At the third (`REFUSED_CHECKS_END`), the session reports a `refused_checks` impasse (`SessionOptions.impasse`, [scheduler.md](scheduler.md#impasses)); the
+  policy table's action is `stop_session`, so the answer ends with "The harness ends this session: 3 checks in a row were refused before Lean ran them."
+  and the session ends after that turn with the stop `refused_checks`, with no request for notes. A prover's session journals the impasse with its attempt
+  (`attempt <id>`, the occurrence), a hole session with its key (`hole session <task>:<n>`), so each session that ends so has its own record; the attempt
+  ends `invalid` (its class is that of its last check, `refused`), and the prover's next session starts as after any other. A hole session that ends so has
+  the verdict `too_hard` (reason `model_said`). Without a reporter (a session built by an older caller) the table's action is taken with nothing journaled.
+- **No progress anywhere.** A refused check adds no count of open holes (`attempt.finished.holes` lists the checks Lean answered: `LEAN_ANSWERS`, `valid`,
+  `sorry` or `lean_error`), no distance to a hole session's `progress` (VL3), no depth to the gate's measure (its class `refused` has depth 0), and to M6 it is
+  never progress nor the session's best state ([guards.md](guards.md)). The frontier and the ladder read claims and blueprints, which a refused check never
+  makes.
+
+A session whose checks Lean runs is unchanged. `orchestrator/test/refused-checks.test.ts` runs it with a simulated workbench and in a run, and
+`hole-session.test.ts` in a hole session; not run against a real Lean or model.
+
 ### The state card
 
 A session that starts on long notes starts on what the model chose to remember. With `RunConfig.stateCard` (plan change CA7; `card.ts` of

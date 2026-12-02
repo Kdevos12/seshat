@@ -1,8 +1,9 @@
 import { Agent, type AgentMessage, type AgentTool, type AgentToolResult, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type CacheRetention, createAssistantMessageEventStream, StringEnum, Type, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
-import type { Submission, TokenCost, ValidationReport } from "@seshat/core";
+import type { ImpasseAction, ImpasseKind, LeanCheckStatus, Submission, TokenCost, ValidationReport } from "@seshat/core";
 import { estimateTokens } from "@seshat/context";
 import { messageOf } from "@seshat/registry";
+import { impasseAction } from "@seshat/scheduler";
 import { contextTokens, type Ledger, messageCost } from "./budget.ts";
 import { formatCheck, summarizeCheck } from "./feedback.ts";
 import type { SessionHooks } from "./line-runtime.ts";
@@ -20,10 +21,10 @@ import { isTurnEnded, type Turn } from "./turns.ts";
  * the session), `budget` (the problem's budget), `solved` (this session found the candidate),
  * `aborted` (another prover found it, or the run was stopped), `error`, `turn` (the consortium turn
  * ended: the session stops after the response in flight, with no request for notes), `stuck` (cold restarts, `SessionOptions.stuck`: the same
- * failure on the same goal in several checks in a row), or `line:<id>`
- * (an enabled line's `afterCheck` stopped it).
+ * failure on the same goal in several checks in a row), `refused_checks` (plan change IS5: `REFUSED_CHECKS_END` checks in a row that the harness refused
+ * before Lean ran them, a `refused_checks` impasse whose action is `stop_session`), or `line:<id>` (an enabled line's `afterCheck` stopped it).
  */
-export type SessionStop = "model" | "turns" | "context" | "budget" | "solved" | "aborted" | "error" | "turn" | "stuck" | `line:${string}`;
+export type SessionStop = "model" | "turns" | "context" | "budget" | "solved" | "aborted" | "error" | "turn" | "stuck" | "refused_checks" | `line:${string}`;
 
 export interface SessionLimits {
   /** Model responses in one session. */
@@ -148,6 +149,11 @@ export interface SessionOptions {
    * consecutive checks with the same key end the session as `stuck`, after the notes. Absent: off.
    */
   stuck?: { checks: number; signature: (submission: Submission, report: ValidationReport) => { class: string; key: string } | undefined };
+  /**
+   * Reports an impasse the session detected (plan change IS5: `refused_checks`) and returns the action of the policy table: the caller journals it once
+   * (`reportImpasse`, with the session as its occurrence). Absent: the table's action, with nothing journaled.
+   */
+  impasse?: (report: { kind: ImpasseKind; evidence: readonly string[] }) => ImpasseAction;
 }
 
 export interface SessionResult {
@@ -191,6 +197,25 @@ export const SUBMIT_NOW = "Submit your file now with lean_check (AUX and PROOF, 
 /** Lean answers `server_error` this many times in a row: the session ends with an error. */
 const MAX_UNREACHABLE = 3;
 
+/** The statuses of a check that Lean answered (`LeanCheckStatus`): what a check that measures the file has (a timeout or a server or REPL error measures nothing). */
+export const LEAN_ANSWERS: readonly LeanCheckStatus[] = ["valid", "sorry", "lean_error"];
+
+/**
+ * Refused checks (plan change IS5, documentation/m0-loop.md, "Refused checks"): at this many checks in a row that the harness refused before Lean ran them,
+ * the session is told the rule, once in the session.
+ */
+export const REFUSED_CHECKS_QUOTE = 2;
+/** At this many in a row the session ends as `refused_checks`, a `refused_checks` impasse (its action, from the policy table, is `stop_session`). */
+export const REFUSED_CHECKS_END = 3;
+
+/** What the session is told, once, at its `REFUSED_CHECKS_QUOTE`th refused check in a row: the rule that refused it, quoted. */
+export function refusedRuleNotice(rule: string): string {
+  return `The harness refused your last ${REFUSED_CHECKS_QUOTE} checks before Lean ran them. The rule that refused this one: ${rule}. A refused check is no check: it counts as no progress. A check refused once more in a row ends this session.`;
+}
+
+/** What the session is told when it ends on its `REFUSED_CHECKS_END`th refused check in a row. */
+export const REFUSED_CHECKS_STOP = `The harness ends this session: ${REFUSED_CHECKS_END} checks in a row were refused before Lean ran them.`;
+
 /** One session of a prover: a fresh pi agent with `lean_check` and the run's other tools. */
 export async function runSession(o: SessionOptions): Promise<SessionResult> {
   const cost: TokenCost = { usd: 0, inputTokens: 0, outputTokens: 0 };
@@ -202,7 +227,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
   let accepted = false;
   let failure: string | undefined;
   let unreachable = 0;
-  let limit: "turns" | "context" | "budget" | "turn" | "stuck" | undefined;
+  let limit: "turns" | "context" | "budget" | "turn" | "stuck" | "refused_checks" | undefined;
   let stuckClass: string | undefined;
   let streak: { key: string; n: number } | undefined;
   let wrappingUp = false;
@@ -241,6 +266,38 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
   // The value of `turns` at the last check (or 0 at the start), and whether the session has made one.
   let turnsAtCheck = 0;
   let checked = false;
+  // Refused checks in a row (plan change IS5): a check that the harness's screen or a line refused before Lean ran it, or a turn whose exploring tools the
+  // harness refused because a check was due (counted once a turn). A check that Lean ran ends the row. The rule is quoted once in the session.
+  let refusedRow = 0;
+  let refusedTurn: number | undefined;
+  let ruleQuoted = false;
+  /**
+   * One more refused check in the row, refused by `rule`: what to add to its answer, if anything (the rule, quoted once in the session, when `quote`). At the end of
+   * the row the session ends after this turn.
+   */
+  const refusedCheck = (rule: string, quote = true): string | undefined => {
+    refusedRow += 1;
+    if (refusedRow >= REFUSED_CHECKS_END) {
+      const evidence = [`${refusedRow} checks in a row refused before Lean ran them`, `the rule: ${rule.length <= 200 ? rule : `${rule.slice(0, 199)}…`}`];
+      const action = o.impasse === undefined ? impasseAction("refused_checks") : o.impasse({ kind: "refused_checks", evidence });
+      if (action !== "stop_session") return undefined;
+      limit ??= "refused_checks";
+      return REFUSED_CHECKS_STOP;
+    }
+    if (!quote || refusedRow < REFUSED_CHECKS_QUOTE || ruleQuoted) return undefined;
+    ruleQuoted = true;
+    return refusedRuleNotice(rule);
+  };
+  /**
+   * A refused call of an exploring tool (a check was due): one refused check for the turn it is in, whatever the calls of that turn. Its answer is the rule
+   * itself, whole, every time, so nothing is quoted again; only the end of the row is said.
+   */
+  const refusedExploring = (rule: string): string | undefined => {
+    if (refusedTurn === turns) return undefined;
+    refusedTurn = turns;
+    return refusedCheck(rule, false);
+  };
+  const withNotice = (text: string, notice: string | undefined): string => (notice === undefined ? text : `${text}\n\n${notice}`);
   const doCheck = async (given: { aux: string; proof: string; strategy?: unknown }, signal?: AbortSignal): Promise<AgentToolResult<{ summary: string }>> => {
     lspCalls = 0;
     turnsAtCheck = turns;
@@ -273,7 +330,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
         // A rejected call is no check: Lean is not run, nothing is counted or recorded.
         if (veto !== undefined) {
           return {
-            content: [{ type: "text", text: `Not checked (line ${veto.line}): ${veto.reason}` }],
+            content: [{ type: "text", text: withNotice(`Not checked (line ${veto.line}): ${veto.reason}`, refusedCheck(veto.reason)) }],
             details: { summary: `rejected by line ${veto.line}` },
             isError: true,
           };
@@ -297,7 +354,11 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
     try {
       const result = await o.workbench.check(submission, { attemptId: o.attemptId, actor: o.actor, ...(signal ? { signal } : {}), ...(o.checkTimeoutSec !== undefined ? { timeoutSec: o.checkTimeoutSec } : {}) });
       report = result.report;
-      if (report.leanStatus === undefined) holes.push(report.sorries.length);
+      // Only a check that Lean answered says how many holes the file has left: a refused check, a timeout or a server error says nothing (IS5).
+      if (report.leanStatus !== undefined && LEAN_ANSWERS.includes(report.leanStatus)) holes.push(report.sorries.length);
+      // A check the screen refused before Lean ran it is one more in the row of refused checks (IS5); a check Lean ran ends the row.
+      const refusal = report.leanStatus === undefined ? refusedCheck(report.reasons.join("; ") || "no reason given") : undefined;
+      if (report.leanStatus !== undefined) refusedRow = 0;
       accepted ||= result.accepted;
       const lost = report.leanStatus === "server_error" && report.messages.length === 0 && !(signal?.aborted ?? false);
       unreachable = lost ? unreachable + 1 : 0;
@@ -349,7 +410,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
               submissions += 1;
               const done = await o.workbench.check(submission, { attemptId: o.attemptId, actor: o.actor, ...(signal ? { signal } : {}), ...(o.checkTimeoutSec !== undefined ? { timeoutSec: o.checkTimeoutSec } : {}) });
               report = done.report;
-              if (report.leanStatus === undefined) holes.push(report.sorries.length);
+              if (report.leanStatus !== undefined && LEAN_ANSWERS.includes(report.leanStatus)) holes.push(report.sorries.length);
               accepted ||= done.accepted;
               completed = done.accepted;
               battery += done.accepted
@@ -360,7 +421,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
         }
       }
       return {
-        content: [{ type: "text", text: [formatCheck(report), ...(rewriteNote === undefined ? [] : [rewriteNote]), ...(battery === undefined ? [] : [battery]), ...(appended === undefined || appended === "" ? [] : [appended]), ...(lineNotice === undefined ? [] : [lineNotice])].join("\n\n") }],
+        content: [{ type: "text", text: [formatCheck(report), ...(rewriteNote === undefined ? [] : [rewriteNote]), ...(battery === undefined ? [] : [battery]), ...(appended === undefined || appended === "" ? [] : [appended]), ...(lineNotice === undefined ? [] : [lineNotice]), ...(refusal === undefined ? [] : [refusal])].join("\n\n") }],
         details: { summary: summarizeCheck(report) },
         ...(result.accepted || completed || failure !== undefined || lineStop !== undefined || limit === "turn" ? { terminate: true } : {}),
       };
@@ -421,7 +482,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
       : {
           ...tool,
           execute: async (id, params, signal, onUpdate) => {
-            if (lspCalls >= LSP_CALLS_BEFORE_CHECK) return { content: [{ type: "text", text: LSP_CHECK_REMINDER }], details: { summary: "lean.lsp refused: check with lean_check" } as never, isError: true };
+            if (lspCalls >= LSP_CALLS_BEFORE_CHECK) return { content: [{ type: "text", text: withNotice(LSP_CHECK_REMINDER, refusedExploring(LSP_CHECK_REMINDER)) }], details: { summary: "lean.lsp refused: check with lean_check" } as never, isError: true };
             lspCalls += 1;
             return tool.execute(id, params, signal, onUpdate);
           },
@@ -437,7 +498,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
           ...tool,
           execute: async (id, params, signal, onUpdate) => {
             const due = turns - 1 - turnsAtCheck >= TURNS_BEFORE_CHECK || (!checked && o.limits.turns - turns + 1 <= TURNS_LEFT_TO_CHECK);
-            if (due) return { content: [{ type: "text", text: SUBMIT_NOW }], details: { summary: `${tool.name} refused: submit with lean_check` } as never, isError: true };
+            if (due) return { content: [{ type: "text", text: withNotice(SUBMIT_NOW, refusedExploring(SUBMIT_NOW)) }], details: { summary: `${tool.name} refused: submit with lean_check` } as never, isError: true };
             return tool.execute(id, params, signal, onUpdate);
           },
         };
@@ -542,7 +603,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
     beforeToolCall: async () =>
       wrappingUp ? { block: true, reason: "The session is over: write your notes as text, without calling a tool." } : undefined,
     finishTurn: () => {
-      if (wrappingUp || accepted || failure !== undefined || lineStop !== undefined || o.signal.aborted) return { action: "end" };
+      if (wrappingUp || accepted || failure !== undefined || lineStop !== undefined || o.signal.aborted || limit === "refused_checks") return { action: "end" };
       if (o.ledger.exhausted) limit = "budget";
       else if (o.turn?.ended !== undefined) limit = "turn";
       else if (turns >= o.limits.turns) limit = "turns";
