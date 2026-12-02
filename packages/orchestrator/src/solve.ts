@@ -22,6 +22,7 @@ import {
 } from "@seshat/core";
 import { cheapTactics, formalizeHypothesis, testLemmas, type TestLemmas } from "@seshat/induction";
 import { type Llm, type LlmRequest, type LlmResult, withJson } from "@seshat/lines";
+import { leanSketchFor } from "@seshat/scheduler";
 import { messageCost } from "./budget.ts";
 import { shellQuote } from "./result.ts";
 import type { PriceBook } from "./prices.ts";
@@ -333,6 +334,12 @@ export interface SolveOptions {
   private?: boolean;
   /** `--sketch FILE`, the file's text (CA14): the person's informal proof or hint, at most 20 000 characters. Journaled once under `user` as a hint of the problem's claim; it never sets a status. */
   sketch?: string;
+  /**
+   * `--sketch FILE.lean`, the file's text (plan change VL6): a person's blueprint in Lean, declarations in signature form ending in the target. Its last
+   * declaration must state the signed statement, or the solve is refused before the signature is asked and before the run spends anything (a prose statement's
+   * formalization, which signing needs, is the only call before). The run gets line M12 with its option `blueprints`, which makes the file its first blueprint.
+   */
+  leanSketch?: string;
 }
 
 export interface SolveResult {
@@ -400,6 +407,13 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
   }
 
   const problem = writeProblem(dir, lean);
+  // A person's Lean sketch must end in the statement to be signed: one that does not, or that is no blueprint, is refused now, before the signature and the run.
+  if (o.sketch !== undefined && o.leanSketch !== undefined) throw new SolveInputError("--sketch takes one file: a text sketch or a Lean sketch, not both");
+  if (o.leanSketch !== undefined) {
+    const read = leanSketchFor(o.leanSketch, problem.entry.statement, header);
+    if ("problem" in read) throw new SolveInputError(`the Lean sketch is refused: ${read.problem}. Nothing was run${formalization !== undefined ? " beyond the formalization" : " and nothing was spent"}.`);
+    notes.push(`your Lean sketch ends in this statement and has ${read.holes.length} hole(s) (${read.holes.join(", ")}); Lean checks it when the run starts`);
+  }
   let testLemmasResult: TestLemmas | undefined;
   let trivial: { by: string } | undefined;
   if ((mode === "prose" || o.intake?.hygiene === true) && o.checker !== undefined) {
@@ -459,8 +473,15 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
     ...(o.offpeak !== undefined ? { offpeak: o.offpeak } : {}),
     base: { ...o.base, ...(tools.length > 0 ? { tools } : {}), ...(optionalTools.length > 0 ? { optionalTools } : {}), ...(autoTool !== undefined ? { autoTool } : {}), ...(intake !== undefined ? { intake } : {}), ...(o.private === true ? { private: true } : {}) },
   });
+  // A Lean sketch is read by line M12 as a blueprint: the line and its option are added to whatever the set and the person chose, and its holes' pre-flight
+  // may use `decide +kernel` (VL9) unless the person's settings say otherwise.
+  const runConfig: RunConfig = o.leanSketch === undefined ? config : {
+    ...config,
+    lines: [...new Set([...(config.lines ?? []), "M12"])],
+    lineOptions: { ...config.lineOptions, M12: { kernelDecide: true, ...config.lineOptions?.M12, blueprints: true } },
+  };
   const result = await runBench({
-    config,
+    config: runConfig,
     index: problem.index,
     problems: [problem.entry],
     checkout: problem.checkout,
@@ -478,6 +499,7 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
     ...(testLemmasResult !== undefined ? { testLemmas: new Map([[problem.entry.id, testLemmasResult]]) } : {}),
     user: o.user,
     ...(o.sketch !== undefined ? { sketch: o.sketch } : {}),
+    ...(o.leanSketch !== undefined ? { leanSketch: o.leanSketch } : {}),
     ...(prose !== undefined ? { prose } : {}),
     afterStart: (journal: Journal) => {
       journal.emit(
@@ -497,5 +519,5 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
       );
     },
   });
-  return { state: "ran", dir, signature, problem, ...(formalization !== undefined ? { formalization } : {}), config, result, resume };
+  return { state: "ran", dir, signature, problem, ...(formalization !== undefined ? { formalization } : {}), config: runConfig, result, resume };
 }

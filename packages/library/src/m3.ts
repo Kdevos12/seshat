@@ -1,4 +1,5 @@
 import type { Json } from "@seshat/core";
+import { frozenLemmas } from "@seshat/memory";
 import { type Briefing, LINE_TITLES, type Line, type LineTool, type ProblemContext, type SessionContext } from "@seshat/lines";
 import { importHeader } from "./lemmas.ts";
 import { DEFAULT_PROMOTION, promoteCandidates, type PromotionOptions, recordCandidates, recordFrozenCandidates } from "./promote.ts";
@@ -9,6 +10,8 @@ import {
   type DeclarationExport,
   declarationEntry,
   type Entry,
+  FROZEN_LABEL,
+  frozenEntries,
   type Hit,
   libraryEntry,
   localEntries,
@@ -37,6 +40,11 @@ export const M3_OPTIONS = {
   fromFailed: false,
   /** Candidates come from the lemmas M12 locked into the file (the `accepted_lemmas` nodes), failed attempts included, not from the attempts' regions. `RunConfig.longProof` sets it. */
   fromFrozen: false,
+  /**
+   * The frozen links as a second corpus of `library_search` (plan change VL5b): when the problem's `accepted_lemmas` nodes hold more than this many locked lemmas,
+   * the bound past which the outer file's view hides some, the tool searches them too, marked "proved in this problem". 0: off. `RunConfig.longProof` sets it.
+   */
+  frozenShowAll: 0,
   maxPerAttempt: DEFAULT_PROMOTION.maxPerAttempt,
   maxPerProblem: DEFAULT_PROMOTION.maxPerProblem,
   /** The briefing section; 0 lemmas leaves it out. */
@@ -50,6 +58,9 @@ export const M3_OPTIONS = {
   recheck: true,
   maxRecheck: 50,
 };
+
+/** The most frozen links one `library_search` answer gives (VL5b). */
+export const FROZEN_CAP = 5;
 
 /** The item the draw covers: the briefing section as a whole. */
 export const SECTION_ITEM = "library:section";
@@ -81,7 +92,12 @@ export function renderHit(hit: Hit, header: string, index?: number): string {
   const standing =
     e.claimStatus === undefined ? "" : e.claimStatus === "proved" ? "\n   status: proved (replayed by the certifier)" : "\n   status: accepted by Lean's check, not yet replayed by the certifier";
   const needs = e.module !== undefined && !header.includes(e.module) ? `\n   needs: import ${e.module}` : "";
-  const text = e.text === undefined ? "" : `\n   Paste into the auxiliary region, then use it by name:\n${e.text.split("\n").map((l) => `   ${l}`).join("\n")}`;
+  const lines = e.text === undefined ? "" : e.text.split("\n").map((l) => `   ${l}`).join("\n");
+  const text = e.text === undefined
+    ? ""
+    : e.label === FROZEN_LABEL
+      ? `\n   Accepted by Lean in this problem's file, where it is locked before the AUX region: use it there by name. In a hole's own file, paste it into the auxiliary region:\n${lines}`
+      : `\n   Paste into the auxiliary region, then use it by name:\n${lines}`;
   return `${head}${gloss}${standing}${needs}${text}`;
 }
 
@@ -122,6 +138,14 @@ export function createM3(deps: M3Deps = {}): Line {
 
   async function search(problem: ProblemContext, query: string, o: Options, caps: Partial<Caps> = {}): Promise<Hit[]> {
     return searchTiers(await tiers(problem), query, { ...DEFAULT_CAPS, ...caps }, rankingOf(o));
+  }
+
+  /** The frozen links of the problem as a tier, when they are more than `frozenShowAll` (VL5b); undefined otherwise, and the tool answers as before. */
+  function frozenTier(problem: ProblemContext, o: Options): Tier | undefined {
+    if (!(o.frozenShowAll > 0)) return undefined;
+    const texts = frozenLemmas(problem.memory, problem.claimId, problem.problemId).flatMap((l) => problem.memory.blobs.get(l.proofHash) ?? []);
+    const entries = frozenEntries(texts);
+    return entries.length > o.frozenShowAll ? new Tier(entries) : undefined;
   }
 
   async function section(problem: ProblemContext, o: Options): Promise<{ text: string; hits: number } | undefined> {
@@ -184,7 +208,11 @@ export function createM3(deps: M3Deps = {}): Line {
               const query = typeof args.query === "string" ? args.query : "";
               if (query.trim() === "") throw new Error("library_search needs a query: words from the name or the statement you look for");
               const limit = typeof args.limit === "number" && args.limit >= 1 ? Math.floor(args.limit) : 8;
-              const hits = (await search(session, query, o)).slice(0, limit);
+              const found = await search(session, query, o);
+              // The frozen links come after this file's own declarations and before the library (VL5b).
+              const frozen = frozenTier(session, o)?.search(query, rankingOf(o), FROZEN_CAP) ?? [];
+              const local = found.filter((h) => h.entry.source === "local");
+              const hits = [...local, ...frozen, ...found.filter((h) => h.entry.source !== "local")].slice(0, limit);
               if (hits.length === 0) return `Nothing in the library, this file or the indexed packages matches "${query}". Try other words from the statement (names, symbols).`;
               const header = importHeader(session.target.source);
               return hits.map((h, i) => renderHit(h, header, i + 1)).join("\n");

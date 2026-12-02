@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RUN_PARAMETERS } from "@seshat/orchestrator";
-import { flatFields, labelOf, lineOptionValues, setLineOption, subJson, subValues } from "../web/src/fields.ts";
+import { argvOf, envOf, envText, flatFields, getPath, isMetered, jsonObject, labelOf, lineOptionValues, modelLabel, rolesReadable, setJsonPath, setLineOption, subJson, subValues } from "../web/src/fields.ts";
 
 describe("the settings panel's fields (UX9)", () => {
   it("names a key in words, the key itself kept beside it", () => {
@@ -60,5 +60,60 @@ describe("the settings panel's fields (UX9)", () => {
     assert.deepEqual(JSON.parse(setLineOption("", "M3", "limit", "json", '{"n": 2}')), { M3: { limit: { n: 2 } } });
     assert.equal(lineOptionValues("[1]"), undefined, "not an object of objects: the JSON box alone");
     assert.equal(lineOptionValues('{"M1": 3}'), undefined);
+  });
+
+  it("sets and clears one value of a JSON object by its path, keeps the other keys, and drops what is left empty (EA6, MM2)", () => {
+    let text = setJsonPath("", ["agent"], "codex");
+    assert.equal(text, '{"agent":"codex"}');
+    text = setJsonPath(text, ["repo"], "/some/project");
+    text = setJsonPath(text, ["maxHoles"], 2);
+    text = setJsonPath(text, ["acp", "deny"], ["fetch"]);
+    assert.deepEqual(JSON.parse(text), { agent: "codex", repo: "/some/project", maxHoles: 2, acp: { deny: ["fetch"] } });
+    text = setJsonPath(text, ["acp", "deny"], undefined);
+    assert.equal(JSON.parse(text).acp, undefined, "an object left empty is dropped");
+    assert.equal(setJsonPath('{"agent":"codex"}', ["agent"], undefined), "", "nothing left: the setting is not sent");
+    assert.deepEqual(jsonObject(""), {});
+    assert.equal(jsonObject("[1]"), undefined);
+    assert.equal(jsonObject("{bad"), undefined);
+  });
+
+  it("writes the agent's variables as references only, and reads them back (EA6)", () => {
+    assert.deepEqual(envOf("ANTHROPIC_API_KEY, OPENAI_API_KEY=MY_KEY"), { ANTHROPIC_API_KEY: "${env:ANTHROPIC_API_KEY}", OPENAI_API_KEY: "${env:MY_KEY}" });
+    assert.equal(envOf("  , "), undefined, "nothing named: no env");
+    assert.equal(envText({ ANTHROPIC_API_KEY: "${env:ANTHROPIC_API_KEY}", OPENAI_API_KEY: "${env:MY_KEY}" }), "ANTHROPIC_API_KEY, OPENAI_API_KEY=MY_KEY");
+    assert.equal(envText(undefined), "");
+    assert.equal(envText({ KEY: "a value in clear" }), undefined, "a value that is not a reference: the JSON box alone, which the server refuses");
+    assert.deepEqual(argvOf(" bwrap  --ro-bind / / "), ["bwrap", "--ro-bind", "/", "/"]);
+    assert.equal(argvOf("  "), undefined);
+  });
+
+  it("reads whether an agent reports a cost from the server's list, a command of the person's never (EA6)", () => {
+    const choices = { metered: [{ agent: "claude-code", transport: "cli" }] };
+    assert.equal(isMetered({ agent: "claude-code" }, choices), true, "the transport's default is cli");
+    assert.equal(isMetered({ agent: "claude-code", transport: "acp" }, choices), false);
+    assert.equal(isMetered({ agent: "claude-code", command: "my-agent {model}" }, choices), false);
+    assert.equal(isMetered({ agent: "codex" }, choices), false);
+  });
+
+  it("round-trips roles with three roles and an escalation through the pickers, the sampling settings kept (MM2)", () => {
+    const file = { planner: { model: "faux/planner", settings: { temperature: 0.2 }, deeper: { model: "faux/strong" } }, hole: { model: "faux/hole" }, verifier: { model: "faux/verifier" }, escalation: { model: "faux/strong", maxShare: 0.3 } };
+    const text = JSON.stringify(file);
+    assert.equal(rolesReadable(text), true);
+    // What each picker shows, read from the file.
+    const shown: Array<[string[], unknown]> = [["planner", "model"], ["planner", "deeper", "model"], ["hole", "model"], ["verifier", "model"], ["escalation", "model"], ["escalation", "maxShare"]].map((path) => [path, getPath(file, path)]);
+    assert.deepEqual(shown.map(([, v]) => v), ["faux/planner", "faux/strong", "faux/hole", "faux/verifier", "faux/strong", 0.3]);
+    // The same values put back by the pickers, from an empty setting, and the sampling setting through the JSON box: the file again.
+    let built = "";
+    for (const [path, v] of shown) built = setJsonPath(built, path, v);
+    built = setJsonPath(built, ["planner", "settings"], { temperature: 0.2 });
+    assert.deepEqual(JSON.parse(built), file);
+    // One picker changed: the rest as it was; a picker emptied: its role gone when nothing else is left in it.
+    assert.deepEqual(JSON.parse(setJsonPath(text, ["hole", "model"], "faux/other")), { ...file, hole: { model: "faux/other" } });
+    assert.deepEqual(JSON.parse(setJsonPath(text, ["verifier", "model"], undefined)).verifier, undefined);
+    assert.deepEqual(JSON.parse(setJsonPath(text, ["planner", "model"], undefined)).planner, { settings: { temperature: 0.2 }, deeper: { model: "faux/strong" } });
+    assert.equal(rolesReadable('{"hole": "faux/hole"}'), false, "a role that is not an object: the JSON box alone");
+    assert.equal(rolesReadable('{"hole": {"model": 3}}'), false);
+    assert.equal(rolesReadable(""), true);
+    assert.equal(modelLabel({ name: "faux/hole", inputPrice: 3, outputPrice: 15 }), "faux/hole ($3/$15 per million input/output tokens)");
   });
 });

@@ -342,3 +342,75 @@ export function createM16(): Line {
 
 export const M16 = createM16();
 
+
+/**
+ * A finite claim over a range of natural numbers (plan change VL9b), read from a statement in signature form with no binders: `: ∀ n : ℕ, n < b → P n`,
+ * `: ∀ n : ℕ, a ≤ n → n < b → P n` or `: ∀ n < b, P n`, with `a` and `b` numerals. `body` is `P n` as written.
+ */
+export interface RangeClaim {
+  variable: string;
+  lo: bigint;
+  hi: bigint;
+  body: string;
+  /** The statement states its lower bound (`a ≤ n →`). */
+  lower: boolean;
+}
+
+const NAME = "[\\p{L}_][\\p{L}\\p{N}_']*";
+const NAT = "(?:ℕ|Nat)";
+
+/** The range a statement quantifies over, or undefined when it is not one of the forms of `RangeClaim`. */
+export function rangeOf(statement: string): RangeClaim | undefined {
+  const text = statement.replace(/\s+/gu, " ").trim();
+  const binder = new RegExp(`^: ∀ (?:\\((${NAME}) : ${NAT}\\)|(${NAME}) : ${NAT}), (.+)$`, "u").exec(text);
+  if (binder !== null) {
+    const variable = (binder[1] ?? binder[2]) as string;
+    const rest = binder[3] as string;
+    const v = variable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const both = new RegExp(`^(\\d+) ≤ ${v} → ${v} < (\\d+) → (.+)$`, "u").exec(rest);
+    if (both !== null) return checked({ variable, lo: BigInt(both[1] as string), hi: BigInt(both[2] as string), body: both[3] as string, lower: true });
+    const upper = new RegExp(`^${v} < (\\d+) → (.+)$`, "u").exec(rest);
+    if (upper !== null) return checked({ variable, lo: 0n, hi: BigInt(upper[1] as string), body: upper[2] as string, lower: false });
+    return undefined;
+  }
+  const bounded = new RegExp(`^: ∀ (${NAME}) < (\\d+), (.+)$`, "u").exec(text);
+  if (bounded !== null) return checked({ variable: bounded[1] as string, lo: 0n, hi: BigInt(bounded[2] as string), body: bounded[3] as string, lower: false });
+  return undefined;
+}
+
+const checked = (range: RangeClaim): RangeClaim | undefined => (range.lo < range.hi && range.body.trim() !== "" ? range : undefined);
+
+/** The statement of a chunk `[lo, hi)` of a range claim: `: ∀ n : ℕ, lo ≤ n → n < hi → P n`, the form `decide +kernel` decides (`Nat.decidableLoHi`). */
+export function chunkStatement(range: Pick<RangeClaim, "variable" | "body">, lo: bigint, hi: bigint): string {
+  return `: ∀ ${range.variable} : ℕ, ${lo} ≤ ${range.variable} → ${range.variable} < ${hi} → ${range.body}`;
+}
+
+/** Whether a statement is a chunk of a range: a range claim that states its lower bound. */
+export const isRangeChunk = (statement: string): boolean => rangeOf(statement)?.lower === true;
+
+/**
+ * Splits a finite claim over a range into `chunks` chunk lemmas (plan change VL9b): a person's Lean sketch (`--sketch FILE.lean`, VL6) of `aux_chunk_k` lemmas
+ * left to `sorry`, each `∀ n ∈ [a, b), P n` in the form of `chunkStatement`, and the target `name`, proved from them by cases on `n` and `omega`. The
+ * chunks are as equal as the range allows. Each is a hole that M12's pre-flight may close with `decide +kernel` and no model call. Nothing is checked here:
+ * Lean checks the sketch and its link lemma in the run. Returns why the statement cannot be split, or the file's text and the chunks' names.
+ */
+export function splitRange(statement: string, chunks: number, name = "target"): { text: string; names: string[] } | { problem: string } {
+  const range = rangeOf(statement);
+  if (range === undefined) return { problem: "the statement is not a claim over a range of natural numbers with numeral bounds (`∀ n : ℕ, n < b → P n`, `∀ n : ℕ, a ≤ n → n < b → P n` or `∀ n < b, P n`)" };
+  if (!Number.isInteger(chunks) || chunks < 1) return { problem: `the number of chunks is a positive integer, not ${chunks}` };
+  const width = range.hi - range.lo;
+  const k = BigInt(chunks) > width ? width : BigInt(chunks);
+  const size = (width + k - 1n) / k;
+  const bounds: Array<[bigint, bigint]> = [];
+  for (let lo = range.lo; lo < range.hi; lo += size) bounds.push([lo, lo + size < range.hi ? lo + size : range.hi]);
+  const names = bounds.map((_, j) => `aux_chunk_${j + 1}`);
+  const lemmas = bounds.map(([lo, hi], j) => `lemma ${names[j]} ${chunkStatement(range, lo, hi)} := by\n  sorry`);
+  const v = range.variable;
+  const proof = [`  intro ${v} ${range.lower ? "chunk_lo chunk_hi" : "chunk_hi"}`];
+  bounds.forEach(([, hi], j) => {
+    if (j === bounds.length - 1) proof.push(`  exact ${names[j]} ${v} (by omega) (by omega)`);
+    else proof.push(`  by_cases chunk_${j + 1} : ${v} < ${hi}`, `  · exact ${names[j]} ${v} (by omega) chunk_${j + 1}`);
+  });
+  const text = `${lemmas.join("\n\n")}\n\ntheorem ${name} ${statement.trim()} := by\n${proof.join("\n")}\n`;
+  return { text, names };
+}

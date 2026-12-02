@@ -243,6 +243,36 @@ It reaches two places, as unverified data and never as a system instruction. The
 
 The screen is the hygiene the literature gives fetched text ([literature.md](literature.md)), with the lines kept (`screenSketch` in `@seshat/memory`): control, bidirectional and zero-width characters go, a run of three `<` or `>` becomes two so that the text cannot forge a delimiter, line ends are made `\n` and runs of empty lines one. It is not the strict screen of `screenProse` (a lemma's gloss, a lesson): that refuses code, `$`, `:=` and underscores, which a person's mathematics has, and the sketch is the person's own words, not a model's. Not run with a real model: `sketch.test.ts` checks the node and its actor, that no status moves, the first briefing and only it, the planner's prompt, the limits, and `harness solve`.
 
+### A person's Lean sketch (plan change VL6)
+
+`harness solve --sketch FILE.lean` and `harness campaign --sketch FILE.lean` give the run a blueprint in Lean, for instance one written from a leanblueprint dependency graph or a paper's plan. The file's extension decides: a name that ends in `.lean` is a Lean sketch, any other file is the text sketch above, read as it always was whatever it holds. A Lean sketch is a file of declarations in signature form that ends in the target:
+
+```lean
+import Mathlib
+
+/-- The first step. -/
+lemma aux_a (n : ℕ) : 0 + n = n := by
+  sorry
+
+-- uses: aux_a
+lemma aux_b (n : ℕ) : n * 1 = n := by
+  sorry
+
+theorem my_target (n : ℕ) : n + 0 = n := by
+  exact ... aux_a ... aux_b ...
+```
+
+- The holes are `aux_` lemmas whose whole proof is `sorry`; definitions (`def`, `abbrev`) and proved `aux_` lemmas may stand among them. Every name before the target starts with `aux_`, and nothing but `theorem`, `lemma`, `def` and `abbrev` (behind `open X in` if needed) stands there: the validator's own screen of the AUX region reads it, `sorry` allowed, `native_decide`, `#eval`, `axiom` and the rest refused. `import` lines the run's header has are left out; another `import` is refused.
+- A hole may declare what it uses with `-- uses: aux_a` on the line above it, as in any blueprint ([scheduler.md](scheduler.md)). A hole nothing uses, directly or through `-- uses:`, is left out.
+- The last declaration is the target: its statement must be the signed one (the same text, comments and white space aside), and its proof uses the holes and has no `sorry` of its own. The target stays the signed statement: a sketch that ends in anything else is refused before the signature is asked, with nothing spent (for a prose statement, after the one formalization call that signing needs), and so is a file the screen refuses or that is no blueprint. Lean is not asked before the run: whether the file type-checks is the run's first check.
+- At most 200 000 characters (`MAX_LEAN_SKETCH_CHARS`); an empty or unreadable file is a `RunSetupError`.
+
+The run gets line M12 with its option `blueprints` (added to whatever the defaults or the settings chose). When the problem is registered it journals the file once, as a blob, and a `lean_sketch` node of the problem's claim written by `human:NAME` (`human:person` without a name). Before the first outer session M12 reads it again (`readLeanSketch`), compares its last declaration with the claim's statement, checks it once with only its holes open, and records it as the problem's first blueprint: an `m12_sketch` node with `human: true`, the person's name and the file's blob, and no model call. It registers it at once: the holes become claims, the `decomposes_into` edge from the problem's claim to them gets its link lemma, which Lean checks, and each hole gets its pre-flight and its tasks like the holes of any blueprint. A problem that has a blueprint already is not read again, so a resumed run keeps it. When a person's sketch is there, the draft from the informal proof (`longProof`) is not made.
+
+The run also sets M12's `kernelDecide` (unless the settings say otherwise), and the holes' pre-flights run at once, after the registration and before the first outer session: a sketch whose holes the battery closes is proved with no model call. That is the path of a computational certificate (plan change VL9): `splitRange` in `@seshat/induction` writes the Lean sketch of a finite claim over a range (`∀ n : ℕ, n < b → P n`) as `k` chunk lemmas `∀ n : ℕ, a ≤ n → n < b → P n` and the target proved from them, and the pre-flight tries `decide +kernel` first on each chunk ([scheduler.md](scheduler.md#pre-flight-plan-change-ca11)). A chunk it does not close is an ordinary hole. Each chunk is a task, so `maxInnerTasks` (default 8) bounds how many are worked: raise it with the number of chunks.
+
+Nothing in the file is a fact: every hole is `open` until Lean accepts its proof through `validate`, the decomposition propagates only once Lean has checked its link lemma, and the certifier compares the final proof with the signed statement as for any problem. Not run with a real Lean or model: `sketch.test.ts` checks a five-hole sketch registered healthy with its link lemma checked, the refusals before any spend, and the extension rule; `holes.test.ts` checks the reading and the screen.
+
 ### What an answer can and cannot change
 
 An answer changes what the models are told (a hint, a strategy ruled out), the order and the end of

@@ -54,7 +54,8 @@ export const realCommand: CommandFactory = (argv) => ({
 });
 
 /** Which stored keys a command may have in its environment. */
-export type KeyScope = { mode: "none" } | { mode: "all" } | { mode: "provider"; provider: string };
+/** `also`: the providers of the other models the command names (the roles and the consult model of its settings, MM2), whose keys it needs too. */
+export type KeyScope = { mode: "none" } | { mode: "all" } | { mode: "provider"; provider: string; also?: string[] };
 
 export interface ManagerOptions {
   command?: CommandFactory;

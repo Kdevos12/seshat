@@ -182,8 +182,8 @@ are in the task ledger ([plans/seshat-plan-ledger.md](../plans/seshat-plan-ledge
   `lean.meta`, the strict screen and reuse (the archive and the line are in archive.md).
 - [graph.md](graph.md): the graph: variants and edges checked by Lean, the propagation rules and
   composed proofs, the prove/refute twin, labels and nogoods, PageRank and graph queries, the line M2.
-- [library-builder.md](library-builder.md): the optional LibraryBuilder (a coding agent behind Seshat's gate), the review status of
-  definitions, gap triggers, `harness library build`.
+- [library-builder.md](library-builder.md): the optional LibraryBuilder and coding-agent connector (a coding agent behind Seshat's
+  gate): its transports, jobs, settings, caps and the unmetered rule, the review status of definitions, gap triggers, `harness library build`.
 - [library.md](library.md): line M3: promotion of proved auxiliary lemmas, the library as nodes and Lean files, the BM25 search
   and its source order, the briefing section and `library_search`, `harness library export`.
 - [context.md](context.md): line M4: the compiled packet (frozen prefix, tail), premise selection, `expand` and `graph_query`

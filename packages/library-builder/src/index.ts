@@ -14,3 +14,4 @@ export * from "./source.ts";
 export * from "./spec.ts";
 export * from "./triggers.ts";
 export * from "./runner.ts";
+export * from "./hole.ts";

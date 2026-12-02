@@ -108,6 +108,19 @@ describe("forbiddenTokensIn", () => {
     assert.deepEqual(structuralCheck({ aux: "", proof: "  sorry" }), ["proof: 'sorry' is not allowed"]);
   });
 
+  it("admits decide +kernel, which the kernel checks, and refuses the decision procedures that trust compiled code (plan change VL9)", () => {
+    assert.deepEqual(forbiddenTokensIn("decide +kernel"), []);
+    assert.deepEqual(forbiddenTokensIn("decide (config := { kernel := true })"), []);
+    assert.deepEqual(structuralCheck({ aux: "lemma aux_c : ∀ n : ℕ, 0 ≤ n → n < 10 → n * n % 7 ≠ 3 := by\n  decide +kernel", proof: "  exact aux_c" }), []);
+    assert.deepEqual(forbiddenTokensIn("native_decide"), ["native_decide"]);
+    assert.deepEqual(forbiddenTokensIn("decide +native"), ["native"]);
+    assert.deepEqual(forbiddenTokensIn("decide (config := { native := true })"), ["native"]);
+    assert.deepEqual(forbiddenTokensIn("exact Lean.ofReduceBool _ _ rfl"), ["Lean"]);
+    assert.deepEqual(forbiddenTokensIn("bv_decide"), ["bv_decide"]);
+    assert.deepEqual(forbiddenTokensIn("bv_check \"proof.lrat\""), ["bv_check"]);
+    assert.deepEqual(forbiddenTokensIn("exact h.native_like"), [], "a longer name is not the token");
+  });
+
   it("finds a token that starts with a character no identifier has wherever it stands: Lean reads x#eval as x and #eval", () => {
     assert.deepEqual(forbiddenTokensIn("n = n x#eval 1"), ["#eval"]);
     assert.deepEqual(forbiddenTokensIn("a_b'#eval 1"), ["#eval"]);

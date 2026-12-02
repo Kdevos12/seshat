@@ -111,8 +111,8 @@ export function describeSet(name: DefaultsName, offers?: (capability: string) =>
   if (sw.leanLsp) lines.push(`${LEAN_LSP_TOOL} for the prover (goals, diagnostics, several tactics at a line)${offers !== undefined && !offers(LEAN_LSP_TOOL) ? " (this host does not offer it)" : ""}`);
   // Not in any set: only a run that was asked for it (`--consult`, plan change NL3, beta).
   if (on.consult !== undefined) lines.push(`the consult tool (beta, asked for with --consult): the prover may put ${on.consult.maxCalls ?? DEFAULT_CONSULT_CALLS} question(s) a session to ${on.consult.model}; its answer is advice, only Lean decides`);
-  // Not in any set either: a model, and settings, per role (`--role`, `--role-setting`, plan changes CA15 and CA23).
-  if (on.roles !== undefined && describeRoles(on.roles) !== "") lines.push(`roles (asked for with --role): ${describeRoles(on.roles)}`);
+  // Not in any set either: a model, and settings, per role (`--role`, `--role-setting`, or the settings file the panel writes; plan changes CA15, CA23, MM2).
+  if (on.roles !== undefined && describeRoles(on.roles) !== "") lines.push(`roles (asked for with --role or a settings file): ${describeRoles(on.roles)}`);
   return lines;
 }
 
@@ -267,13 +267,19 @@ export function checkAllowance(maxUsd: number, turnUsd?: number): string[] {
 /** The share of a `solve`'s allowance the intake's judge call may cost at most (documentation/literature.md); the bench arms use it too. */
 export const INTAKE_ALLOWANCE_SHARE = 0.05;
 
+/** The lines of a run: the ones the caller names, or the set's own plus the lines `base.lines` adds (a campaign preset's, `CAMPAIGN_PRESETS`). */
+export function setLines(defaults: DefaultsName, o: Pick<StudentOptions, "lines" | "base"> = {}): string[] {
+  const own = studentLines(defaults);
+  return o.lines !== undefined ? [...o.lines] : [...own, ...(o.base?.lines ?? []).filter((id) => !own.includes(id))];
+}
+
 /**
  * What a set gives a problem whatever the person or the problem (Task 34b, decision I): the set's fields, the lines and line options, the
  * budget gate with the student's settings, and the caller's `base`. `studentConfig` adds the selection, the budget, the consortium mode and
  * the person's options; the arms of `harness ablate --experiment solve-defaults` take this and only this, so that an arm cannot drift from `solve`.
  */
 export function setConfig(defaults: DefaultsName, o: Pick<StudentOptions, "lines" | "hostCheckTimeoutSec" | "base"> = {}): Partial<RunConfig> {
-  const lines = o.lines ?? studentLines(defaults);
+  const lines = setLines(defaults, o);
   // v2 runs M6 for its mechanical repeat rule only: no detector, no model call.
   const repeatOnly = defaults === "v2" && o.lines === undefined && lines.includes("M6");
   const set = DEFAULTS_SETS[defaults];

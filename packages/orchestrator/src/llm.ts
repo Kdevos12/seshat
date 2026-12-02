@@ -27,10 +27,11 @@ export interface LineLlmOptions {
   /** The host's prices; absent: pi-ai's numbers. */
   prices?: PriceBook;
   /**
-   * The role of a site, when the run names one for it (`RunConfig.roles`): its model, thinking level and sampling settings for this call. A request that names
-   * its own model keeps it. Absent, or undefined for a site: the run's model and defaults, as before.
+   * The role of a site, when the run names one for it (`RunConfig.roles`): its model, thinking level and sampling settings for this call, at the request's
+   * DP7 depth (`LlmRequest.depth`, 0 when absent: a role's `deeper` serves depth 1 or more). A request that names its own model keeps it. Absent, or undefined
+   * for a site: the run's model and defaults, as before.
    */
-  roleFor?: (site: string) => PlannerChoice | undefined;
+  roleFor?: (site: string, depth: number) => PlannerChoice | undefined;
 }
 
 /**
@@ -47,7 +48,8 @@ export function lineLlm(o: LineLlmOptions): Llm {
     // Checked before the call is paid for: the journal refuses a site that is not a dotted lowercase name.
     const site = request.site ?? `${o.line.toLowerCase()}.unlabeled`;
     if (!SITE.test(site)) throw new Error(`line ${o.line}: ${JSON.stringify(site)} is not a site: use dotted lowercase words such as graph.attempt`);
-    const bound = request.model === undefined ? o.roleFor?.(site) : undefined;
+    const depth = request.depth ?? 0;
+    const bound = request.model === undefined ? o.roleFor?.(site, depth) : undefined;
     const name = request.model ?? bound?.use.model ?? o.model;
     const thinkingLevel = bound?.use.thinkingLevel ?? o.thinkingLevel;
     const model = await o.resolveModel(name);
@@ -110,6 +112,7 @@ export function lineLlm(o: LineLlmOptions): Llm {
         ...(bound !== undefined ? { role: bound.use.role } : {}),
         ...(bound?.use.record !== undefined ? { settings: bound.use.record } : {}),
         ...(bound?.escalated !== undefined ? { escalation: bound.escalated } : {}),
+        ...(depth >= 1 ? { depth } : {}),
         ...(outcome === "ok" ? { responseHash: o.blobs.put(text) } : {}),
         ...(error !== undefined ? { error: error.slice(0, 1000) } : {}),
         durationMs: Math.round(performance.now() - started),

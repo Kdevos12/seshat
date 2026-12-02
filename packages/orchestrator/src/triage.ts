@@ -25,6 +25,18 @@ export const DEFAULT_DRY_CHECKS = 3;
 /** The most nested local redrafts of a `too_hard` hole (`RunConfig.longProof.depth`, DP7): 1 redrafts a hole of the problem's blueprint, never a hole of a redraft. */
 export const DEFAULT_REDRAFT_DEPTH = 1;
 
+/** Past this many frozen links the view of the locked prefix is bounded (`RunConfig.longProof.freeze.showAll`, VL5b). */
+export const DEFAULT_SHOW_ALL = 40;
+/** How many frozen links a bounded view shows, the most relevant to the goal (`RunConfig.longProof.freeze.show`, VL5b). */
+export const DEFAULT_SHOW = 20;
+
+/** The bound of the view of the frozen links under `longProof` (VL5b), or undefined when `freeze` is off. */
+export function lockedViewOf(lp: Pick<LongProofConfig, "freeze">): { showAll: number; show: number } | undefined {
+  if (lp.freeze === false) return undefined;
+  const set = typeof lp.freeze === "object" ? lp.freeze : {};
+  return { showAll: set.showAll ?? DEFAULT_SHOW_ALL, show: set.show ?? DEFAULT_SHOW };
+}
+
 /** The frontier weights of a `long` problem's gate: a plausible test or a dead end is not a closed hole, so neither moves the frontier for the gate (a setting of `frontier.weights` overrides). */
 export const LONG_PROOF_WEIGHTS = { evidence: 0, dead_end: 0 } as const;
 
@@ -36,8 +48,12 @@ export interface LongProofConfig {
   draft?: boolean;
   /** The drafts asked for, of which the one with the fewest holes is kept (M12's `drafts`). Default 1. */
   drafts?: number;
-  /** With line M12's `blueprints`: proved holes and accepted `aux_` lemmas move into a locked prefix of the problem's file, shown by statement only (M12's `freeze`, LP3). Default true. */
-  freeze?: boolean;
+  /**
+   * With line M12's `blueprints`: proved holes and accepted `aux_` lemmas move into a locked prefix of the problem's file, shown by statement only (M12's `freeze`, LP3).
+   * Default true. An object is `true` with the bound of the view (VL5b): past `showAll` locked lemmas (default `DEFAULT_SHOW_ALL`, 40) the model reads the `show` most
+   * relevant to the goal (default `DEFAULT_SHOW`, 20) and how many are hidden, and M3's `library_search` searches them.
+   */
+  freeze?: boolean | { showAll?: number; show?: number };
   /**
    * With line M12's `blueprints`: how deep a hole that ended `too_hard` (for a reason other than the budget) is drafted again as a blueprint of its own, the hole
    * as its target, before a refinement round (M12's `redraftDepth`, DP7); 0 turns it off. Default `DEFAULT_REDRAFT_DEPTH` (1).
@@ -58,7 +74,7 @@ export interface LongProofConfig {
  */
 export function longProofConfigProblems(config: unknown, triage: boolean, blueprints = true): string[] {
   if (config === undefined) return [];
-  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["longProof must be an object: { triageUsd?: number, dryChecks?: integer, draft?: boolean, drafts?: integer, freeze?: boolean, depth?: integer, holeProgress?: boolean }"];
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["longProof must be an object: { triageUsd?: number, dryChecks?: integer, draft?: boolean, drafts?: integer, freeze?: boolean | { showAll?: integer, show?: integer }, depth?: integer, holeProgress?: boolean }"];
   const c = config as Record<string, unknown>;
   const problems: string[] = [];
   for (const key of Object.keys(c)) if (!["triageUsd", "dryChecks", "draft", "drafts", "freeze", "depth", "holeProgress"].includes(key)) problems.push(`longProof.${key} is not a setting (triageUsd, dryChecks, draft, drafts, freeze, depth, holeProgress)`);
@@ -66,9 +82,18 @@ export function longProofConfigProblems(config: unknown, triage: boolean, bluepr
   if (c.dryChecks !== undefined && !(Number.isInteger(c.dryChecks) && (c.dryChecks as number) >= 1)) problems.push(`longProof.dryChecks must be a whole number of at least 1, got ${String(c.dryChecks)}`);
   if (c.draft !== undefined && typeof c.draft !== "boolean") problems.push(`longProof.draft must be true or false, got ${String(c.draft)}`);
   if (c.drafts !== undefined && !(Number.isInteger(c.drafts) && (c.drafts as number) >= 1)) problems.push(`longProof.drafts must be a whole number of at least 1, got ${String(c.drafts)}`);
-  if (c.freeze !== undefined && typeof c.freeze !== "boolean") problems.push(`longProof.freeze must be true or false, got ${String(c.freeze)}`);
+  if (c.freeze !== undefined && typeof c.freeze !== "boolean") {
+    if (typeof c.freeze !== "object" || c.freeze === null || Array.isArray(c.freeze)) problems.push(`longProof.freeze must be true, false or { showAll?, show? }, got ${String(c.freeze)}`);
+    else {
+      const f = c.freeze as Record<string, unknown>;
+      for (const key of Object.keys(f)) if (!["showAll", "show"].includes(key)) problems.push(`longProof.freeze.${key} is not a setting (showAll, show)`);
+      for (const key of ["showAll", "show"]) {
+        if (f[key] !== undefined && !(Number.isInteger(f[key]) && (f[key] as number) >= 1)) problems.push(`longProof.freeze.${key} must be a whole number of at least 1, got ${String(f[key])}`);
+      }
+    }
+  }
   if (c.depth !== undefined && !(Number.isInteger(c.depth) && (c.depth as number) >= 0)) problems.push(`longProof.depth must be a whole number of at least 0, got ${String(c.depth)}`);
-  if (!blueprints && (c.draft === true || c.drafts !== undefined || c.freeze === true)) problems.push("longProof.draft, longProof.drafts and longProof.freeze need line M12 with the option blueprints");
+  if (!blueprints && (c.draft === true || c.drafts !== undefined || c.freeze === true || (typeof c.freeze === "object" && c.freeze !== null))) problems.push("longProof.draft, longProof.drafts and longProof.freeze need line M12 with the option blueprints");
   if (c.holeProgress !== undefined && typeof c.holeProgress !== "boolean") problems.push(`longProof.holeProgress must be true or false, got ${String(c.holeProgress)}`);
   if (!blueprints && c.depth !== undefined) problems.push("longProof.depth needs line M12 with the option blueprints");
   if (!blueprints && c.holeProgress === true) problems.push("longProof.holeProgress needs line M12 with the option blueprints");

@@ -31,7 +31,8 @@ import { addCommand, packsCommand, removeCommand } from "./packs-command.ts";
 import { libraryExportCommand } from "./library-command.ts";
 import { measureRun } from "./measures.ts";
 import { DEFAULT_LIBRARY_REGISTRY, libraryDefinitionsCommand, libraryDeprecateCommand, libraryReviewCommand, registryExists } from "./library-registry.ts";
-import { libraryBuildCommand, libraryGapsCommand, LibraryBuilderConfigError } from "./library-build-command.ts";
+import { expandEnv, libraryBuildCommand, libraryGapsCommand, LibraryBuilderConfigError } from "./library-build-command.ts";
+import type { ExternalAgentConfig } from "./external-agent.ts";
 import { buildReport, renderRunReport } from "./report.ts";
 import { commandHelp, shortHelp } from "./help.ts";
 import { certificatesCommand } from "./certificate-pass.ts";
@@ -101,11 +102,11 @@ const usage = `usage:
   harness remove NAME [--packs-dir DIR]
   harness report RUN_DIR [--json]
   harness view RUN_DIR [--out FILE]
-  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--turn-usd X] [the other flags of solve]
+  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--long] [--turn-usd X] [the other flags of solve]
   harness campaign --resume RUN_DIR | --watch RUN_DIR   (take up a campaign whose supervisor ended; the watchdog restarts it with a backoff)
               (a run that continues alone: turns that do not wait, the digest campaign/digest.md after each; documentation/campaign.md)
   harness solve STATEMENT|FILE [--horizon episode] [--human consortium] [--max-usd X] [--model PROVIDER/ID] [--out DIR] [--as NAME] [--yes] [--lean | --prose] [--host HOST]
-              [--turn-usd X] [--lines ID,...] [--lean-search] [--consult PROVIDER/ID [--consult-calls N] [--consult-tokens N]] [--role ROLE=PROVIDER/ID]... [--role-setting ROLE.KEY=VALUE]... [--sketch FILE] [--consolidation] [--offpeak [--offpeak-max-wait MINUTES]] [--no-check] [--ask-stdin] [--defaults v1|v2] [--settings FILE] [--quiet]
+              [--turn-usd X] [--lines ID,...] [--lean-search] [--consult PROVIDER/ID [--consult-calls N] [--consult-tokens N]] [--role ROLE=PROVIDER/ID]... [--role-setting ROLE.KEY=VALUE]... [--sketch FILE] [--external-agent NAME [--external-agent-config FILE]] [--consolidation] [--offpeak [--offpeak-max-wait MINUTES]] [--no-check] [--ask-stdin] [--defaults v1|v2] [--settings FILE] [--quiet]
               [--tool ID ...] [--auto-tool] [--intake] [--lit] [--private] [--intake-usd X]
               [--no-intake] [--no-auto-tool] [--no-lean-search] [--no-tool lean.lsp]
   harness doctor [--host HOST] [--model PROVIDER/ID] [--no-write | --rewrite] [--agents]
@@ -141,7 +142,7 @@ RUN_DIR/view.html (or --out FILE), one static page built from the journal alone:
 ablate: runs the cumulative configurations of plan section 6 (M0, then each line in order; --configs picks some) or one experiment
 (documentation/ablate.md) on the same problems at the same budget, and writes ablation.md and ablation.json into --out. solve-defaults runs on the host solve takes unless --host or HARNESS_HOST is given. --arms NAME,... (with --experiment) runs only those arms, in the experiment's order. --split N builds
 each configuration's memory on N problems and measures it on the others. A turn limit, --human and --offpeak are refused: the arms
-would no longer differ by their lines alone. audit: reads a run's journal (no model, no Lean) and writes audit.md, one dossier per problem that was not certified: spend by site, sessions, gate answers, last Lean errors, last sketch, informal proof, hygiene, literature, plus a length table of every problem (also as length.json); --reference DIR shows DIR/<problemId>.md beside each and measures its Lean length (documentation/audit.md). chunks: the cost-to-first-success curves of the runs for K provers in parallel.
+would no longer differ by their lines alone. audit: reads a run's journal (no model, no Lean) and writes audit.md, one dossier per problem that was not certified: spend by site, sessions, gate answers, last Lean errors, last sketch, informal proof, hygiene, literature, plus a length table of every problem and the run's slopes (check time against the locked prefix, input tokens against the frozen links, spend on lost holes; also as length.json); --reference DIR shows DIR/<problemId>.md beside each and measures its Lean length (documentation/audit.md). chunks: the cost-to-first-success curves of the runs for K provers in parallel.
 optimize-prompts: GEPA-style rewriting of the prover's system prompt (documentation/prompts.md). It splits the problems into dev, a held-out
 split and a temporal holdout (problems newer than --cutoff), rewrites the prompt on dev with the model, keeps a Pareto set per problem, and
 measures the best candidates against the merged prompt on the two splits the search never saw, at the same budget. It changes no prompt: it
@@ -179,7 +180,11 @@ in the prover's context only (advice: only Lean decides), at most --consult-call
 outer sessions), planner (the refinement rounds), hole (the hole sessions), verifier or consult (a model for the consult tool), or escalation (the planner's next model after two rounds without Lean
 progress); KEY is temperature, topP or thinking (escalation: maxShare). A role not named has the run's model and settings. Example: --role planner=PROVIDER/ID --role-setting planner.temperature=0.2.
 --sketch FILE (solve; documentation/human.md, "A person's sketch"): your own informal proof or hint, in a text file of at most 20000 characters. It is journaled once as a hint under your name (--as), shown to the first
-briefing of the outer prover in a section "A sketch from NAME" and to the planner's prompt when the scheduler refines, as unchecked data; it never sets a status. It goes with one statement.
+briefing of the outer prover in a section "A sketch from NAME" and to the planner's prompt when the scheduler refines, as unchecked data; it never sets a status. It goes with one statement. A file whose name ends in .lean is a Lean sketch instead (solve and campaign; documentation/human.md, "A person's Lean sketch"): aux_ lemmas proved by sorry, in signature form, ending in the target with a proof from them; its last declaration must state the signed statement, or nothing is run. Line M12 makes it the first blueprint: Lean checks it and its link lemma, and each hole is worked like any blueprint's.
+--external-agent NAME with --external-agent-config FILE (solve; documentation/scheduler.md, "An external coding agent at the maximum depth"): under longProof and M12's blueprints, a hole whose
+sessions ended too hard at the local redraft's limit (not for the budget, not suspected false) is handed once to this coding agent (claude-code, codex, opencode, agy, pi, gemini, hermes, goose) in a file of
+its own; only its proof may change, and it goes through validate. FILE is a JSON object of the agent's settings as in config/library-builder.json (a sandbox command or unsandboxed: true is required) with
+maxHoles (1), rounds (2), timeoutSec (900), budgetUsd and allowUnmetered (an agent that reports no cost is refused without it). Off when absent.
 --packet-mode chooses how a line's context packet becomes requests (documentation/lines.md, "Packet modes"): prefix_tail
 (the default: a frozen prefix and a tail compiled for each request), append_only (the packet once, then the session's own history,
 never rewritten) or recompiled (the measurement arm of the frozen prefix).
@@ -387,6 +392,36 @@ function number(name: string, value: string | undefined, fallback: number | unde
   const parsed = Number(value);
   if (value.trim() === "" || !Number.isFinite(parsed)) throw new UsageError(`--${name} must be a number, got ${JSON.stringify(value)}`);
   return parsed;
+}
+
+/**
+ * `--external-agent NAME` with `--external-agent-config FILE` (plan change EA3): the agent's settings and caps as the file writes them (`${env:NAME}`
+ * expanded, as in config/library-builder.json), with `agent` set to NAME; undefined when the flag is absent. The run's setup checks them.
+ */
+function externalAgentFlag(): ExternalAgentConfig | undefined {
+  const file = values["external-agent-config"];
+  if (values["external-agent"] === undefined) {
+    if (file !== undefined) throw new UsageError("--external-agent-config goes with --external-agent NAME");
+    return undefined;
+  }
+  let settings: Record<string, unknown> = {};
+  // The values expanded from `${env:NAME}`: hidden in what the job records (`ExternalAgentConfig.secrets`).
+  const expanded: string[] = [];
+  if (file !== undefined) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      throw new UsageError(`--external-agent-config: cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new UsageError(`--external-agent-config: ${file} must hold a JSON object`);
+    try {
+      settings = expandEnv(raw, process.env, expanded) as Record<string, unknown>;
+    } catch (error) {
+      throw new UsageError(`--external-agent-config: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { ...settings, agent: values["external-agent"], ...(expanded.length > 0 ? { secrets: [...new Set(expanded)] } : {}) } as ExternalAgentConfig;
 }
 
 /** `--consult MODEL` with `--consult-calls` and `--consult-tokens` (plan change NL3): the setting, or undefined when the flag is absent. */
@@ -795,6 +830,7 @@ async function run(): Promise<number> {
   if (values.checkout === undefined) throw new UsageError("run needs --checkout: a checkout of the bench's repository");
   if (values.model === undefined) throw new UsageError("run needs --model PROVIDER/ID or SESHAT_MODEL (harness models lists them)");
   if (values.sketch !== undefined) throw new UsageError("--sketch is for harness solve: a sketch goes with one statement of your own");
+  if (values["external-agent"] !== undefined || values["external-agent-config"] !== undefined) throw new UsageError("--external-agent is for harness solve; harness run takes externalAgent in a settings file (--settings)");
   const thinking = (values.thinking ?? DEFAULT_CONFIG.thinkingLevel) as ThinkingLevel;
   if (!THINKING_LEVELS.includes(thinking)) throw new UsageError(`--thinking must be one of ${THINKING_LEVELS.join(", ")}`);
   const consortium = consortiumFlags();
@@ -1185,6 +1221,7 @@ async function solve(campaign?: NonNullable<SolveFlags["campaign"]>): Promise<nu
   if (target === undefined) throw new UsageError(`${campaign !== undefined ? "campaign" : "solve"} needs a statement: Lean, prose, or a file that holds one`);
   if (third !== undefined) throw new UsageError(`${campaign !== undefined ? "campaign" : "solve"} takes one statement: put it in quotes (got a second argument, ${JSON.stringify(third)})`);
   if (values.lean === true && values.prose === true) throw new UsageError("--lean and --prose cannot both be given");
+  if (campaign === undefined && values.long === true) throw new UsageError("--long is a preset of harness campaign (long proofs, where the cost is linear in the length): a solve is one session-bounded episode; use harness campaign --long, or the settings file for the same options");
   const maxUsd = number("max-usd", values["max-usd"], undefined);
   const turnUsd = number("turn-usd", values["turn-usd"], undefined);
   const lines = values.lines === undefined ? undefined : selectLines();
@@ -1224,6 +1261,7 @@ async function solve(campaign?: NonNullable<SolveFlags["campaign"]>): Promise<nu
       leanSearch: values["lean-search"] === true,
       ...(consultFlag() !== undefined ? { consult: consultFlag() as ConsultConfig } : {}),
       ...(rolesFlags() !== undefined ? { roles: rolesFlags() as RolesConfig } : {}),
+      ...(externalAgentFlag() !== undefined ? { externalAgent: externalAgentFlag() as ExternalAgentConfig } : {}),
       consolidation: values.consolidation === true,
       ...(offpeakFlags() !== undefined ? { offpeak: offpeakFlags() as NonNullable<RunConfig["offpeak"]> } : {}),
       ...(lines !== undefined ? { lines } : {}),
@@ -1251,6 +1289,7 @@ async function campaignCommand(): Promise<number> {
     ...(usdPerDay !== undefined ? { usdPerDay } : {}),
     ...(until !== undefined ? { until } : {}),
     ...(spiralTurns !== undefined ? { spiralTurns } : {}),
+    ...(values.long === true ? { preset: "long" as const } : {}),
     offPeak: values["no-off-peak"] !== true,
   });
 }
@@ -1266,7 +1305,7 @@ function savedResume(dir: string): { checkout: string; bench?: string; host?: st
 
 /** `harness campaign --resume RUN_DIR`: a supervisor that takes up a campaign whose supervisor ended, everything read from the journal. */
 async function campaignResume(directory: string): Promise<number> {
-  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
+  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns", "long"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
   if (given.length > 0) throw new UsageError(`--resume continues the campaign as it began, from its journal: ${given.map((flag) => `--${flag}`).join(", ")} cannot be given with it`);
   const dir = resolve(directory);
   if (!existsSync(dir)) throw new InputError(`no directory ${dir}`);

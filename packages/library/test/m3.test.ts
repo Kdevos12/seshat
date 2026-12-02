@@ -9,6 +9,9 @@ import { renderRunReport, writeReport } from "../../orchestrator/src/index.ts";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BlobStore, Journal } from "@seshat/core";
+import type { Line, LineTool, SessionContext } from "@seshat/lines";
+import { MemoryStore, recordAcceptedLemmas } from "@seshat/memory";
 import { allLemmas, candidates, createM3, libraryReport, M3, M3_OPTIONS, renderHit, SECTION_ITEM, usableLemmas } from "../src/index.ts";
 
 // The simulated model's types, as the orchestrator's test helper gives them (this package does not depend on the model library).
@@ -268,5 +271,39 @@ describe("the line M3 in a run", () => {
     const report = libraryReport(events);
     assert.equal(report?.proofs.total, 2);
     assert.equal(report?.proofs.withLibrary, 0, "pasting is not using");
+  });
+});
+
+describe("the frozen links as a second corpus of library_search (VL5b)", () => {
+  /** A session of a problem whose `accepted_lemmas` node holds `count` frozen links: fillers, and `aux_h_7`, which a hole's statement finds. */
+  async function frozenSession(count: number, frozenShowAll: number) {
+    const dir = mkdtempSync(join(tmpdir(), "mh-frozen-"));
+    const memory = new MemoryStore({ journal: Journal.open(dir, "run_1"), blobs: new BlobStore(join(dir, "blobs")) });
+    const texts = [
+      "def aux_twice (n : ℕ) : ℕ := n + n",
+      ...Array.from({ length: count - 1 }, (_, k) => `lemma aux_l${k + 1} (n : ℕ) : n * ${k + 1} = ${k + 1} * n := by\n  ring`),
+      "lemma aux_h_7 (a b : ℕ) (h : a ∣ b) : a ∣ b * b := by\n  exact Dvd.dvd.mul_right h b",
+    ];
+    const lemmas = texts.map((text, k) => ({ name: /(?:def|lemma) (\S+)/.exec(text)?.[1] as string, statementId: `st0_${k}`, proofHash: memory.blobs.put(text) }));
+    const { claimId } = await memory.ensureClaim({ statement: "(n : ℕ) : n = n", header: "import Mathlib", origin: "test" });
+    recordAcceptedLemmas(memory, claimId, "att_1", undefined, lemmas, "prob_1");
+    const session = {
+      line: "M3", memory, claimId, problemId: "prob_1", options: { frozenShowAll }, registry: {}, log: () => {},
+      target: { theorem: "t", statement: "(n : ℕ) : n = n", source: "import Mathlib", sketch: { prefix: "import Mathlib\n" } },
+    } as unknown as SessionContext;
+    const [tool] = await (createM3().hooks.tools as NonNullable<Line["hooks"]["tools"]>)(session);
+    return (query: string) => (tool as LineTool).run({ query }, new AbortController().signal);
+  }
+
+  it("past the bound a search by a hole's statement finds a frozen link, marked proved in this problem; at or below it, the answer is as before", async () => {
+    const search = await frozenSession(60, 40);
+    const answer = await search("(a b : ℕ) (h : a ∣ b) : a ∣ b * b");
+    assert.match(answer, /^1\. \[proved in this problem\] aux_h_7 \(a b : ℕ\) \(h : a ∣ b\) : a ∣ b \* b/);
+    assert.match(answer, /locked before the AUX region: use it there by name\. In a hole's own file, paste it into the auxiliary region:\n {3}lemma aux_h_7 /);
+    assert.doesNotMatch(answer, /aux_twice/, "a definition is no entry");
+    for (const [count, bound] of [[40, 40], [60, 0]] as const) {
+      const quiet = await frozenSession(count, bound);
+      assert.doesNotMatch(await quiet("(a b : ℕ) (h : a ∣ b) : a ∣ b * b"), /proved in this problem/, `${count} links, bound ${bound}`);
+    }
   });
 });

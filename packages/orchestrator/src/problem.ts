@@ -31,6 +31,7 @@ import {
   type ValidationReport,
 } from "@seshat/core";
 import { withEnvironmentImports } from "@seshat/lean-env";
+import { Bm25Index } from "@seshat/library";
 import type { FrozenLemma } from "@seshat/memory";
 import { RegistryLeanChecker, type Registry } from "@seshat/registry";
 
@@ -123,6 +124,22 @@ export interface WorkbenchOptions {
    * `negation: true`, and leave the claim's status as it is until certification settles it.
    */
   negation?: boolean;
+  /**
+   * The bound of the view of the locked prefix (plan change VL5b, `RunConfig.longProof.freeze`): past `showAll` locked lemmas the model reads the `show` most
+   * relevant to the theorem and the current regions (`rankLocked`), and how many are hidden. Absent: every locked lemma is shown, as before.
+   */
+  lockedView?: { showAll: number; show: number };
+}
+
+/**
+ * The locked lemmas ranked against a goal (VL5b): BM25 over their names and statements (M3's index, `@seshat/library`) with the goal's text as the query, best
+ * first; those that share no term with it follow, the most recently locked first. Deterministic: ties keep the BM25 order of insertion.
+ */
+export function rankLocked(lemmas: ReadonlyArray<{ name: string; statement: string }>, goal: string): string[] {
+  const index = new Bm25Index(lemmas.map((l) => ({ id: l.name, fields: { name: l.name, signature: l.statement } })));
+  const ranked = index.search(goal).map((hit) => hit.id);
+  const seen = new Set(ranked);
+  return [...ranked, ...lemmas.map((l) => l.name).reverse().filter((name) => !seen.has(name))];
 }
 
 /** A claim in one of these can be settled by a certified proof or refutation. */
@@ -147,6 +164,7 @@ export class Workbench {
   readonly policy: ValidationPolicy;
   readonly certifier: LeanCertifier | undefined;
   readonly negation: boolean;
+  private readonly lockedView: WorkbenchOptions["lockedView"];
   private readonly blobs: BlobStore | undefined;
   private found: Candidate | undefined;
   /** The certification of `found`, from the call that started it. */
@@ -169,6 +187,7 @@ export class Workbench {
     this.certifier = options.certifier;
     this.blobs = options.blobs;
     this.negation = options.negation ?? false;
+    this.lockedView = options.lockedView;
   }
 
   /** The problem's sketch with the lemmas locked so far (`lock`): every check, the displayed file and the certifier's candidate carry them. */
@@ -236,7 +255,10 @@ export class Workbench {
 
   /** The prover's file with these regions; `view`: as the model reads it, the locked lemmas by their statements only. */
   render(submission: Submission, view = false): string {
-    return renderSketch(this.sketch, submission.aux, submission.proof, view);
+    const bound = !view || this.lockedView === undefined
+      ? undefined
+      : { ...this.lockedView, rank: (lemmas: ReadonlyArray<{ name: string; statement: string }>) => rankLocked(lemmas, `${this.sketch.statement}\n${submission.aux}\n${submission.proof}`) };
+    return renderSketch(this.sketch, submission.aux, submission.proof, view, bound);
   }
 
   /** The regions of the attempt's last check, whatever its verdict; undefined before its first. */

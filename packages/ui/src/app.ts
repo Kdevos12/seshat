@@ -4,7 +4,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import { ceilingEstimate, hostRecommended, DEFAULTS_NAMES, type DefaultsName, doctorReport, type DoctorSystem, type Measured, measuredSessions, realSystem } from "@seshat/orchestrator";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { plan, RequestError } from "./commands.ts";
+import { checkSettingsModels, plan, RequestError } from "./commands.ts";
 import { parameterList } from "./parameters.ts";
 import { type ProcessManager } from "./jobs.ts";
 import { KeyFileError, type KeyStore, redact, validKey } from "./keys.ts";
@@ -249,6 +249,8 @@ export function createApp(o: AppOptions): Hono {
     const data = await body(c);
     const kind = typeof data.kind === "string" ? data.kind : "";
     const planned = plan(kind, data, { runsDir: o.runsDir });
+    // The models of the settings' roles, looked up as the command does at its start: an unknown one starts nothing and writes nothing (MM2).
+    if (kind === "solve" || kind === "run") await checkSettingsModels(data, models);
     const job = o.manager.start(planned, { detached: data.detached === true });
     return c.json({ job }, 201);
   });

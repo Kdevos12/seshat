@@ -258,6 +258,8 @@ export async function demoRun(options: {
   /** The person the run is on behalf of (`RunOptions.user`) and their sketch (`RunOptions.sketch`). */
   user?: string;
   sketch?: string;
+  /** A person's Lean sketch (`RunOptions.leanSketch`, plan change VL6). */
+  leanSketch?: string;
 }): Promise<DemoRun & { faux: FauxProviderHandle; lean: LeanChecker; bench: { checkout: string; index: BenchIndex } }> {
   const bench = options.bench ?? demoBench(options.file, options.filter);
   const { checkout, index } = bench;
@@ -286,6 +288,7 @@ export async function demoRun(options: {
     retry: options.retry ?? TEST_RETRY,
     ...(options.user !== undefined ? { user: options.user } : {}),
     ...(options.sketch !== undefined ? { sketch: options.sketch } : {}),
+    ...(options.leanSketch !== undefined ? { leanSketch: options.leanSketch } : {}),
   });
   return { result, events: readEvents(join(dir, "journal.jsonl")), dir, faux, lean, bench };
 }

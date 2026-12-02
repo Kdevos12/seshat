@@ -42,7 +42,43 @@ export interface CodingAgentOptions {
   secrets?: readonly string[];
 }
 
-const GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+export const GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
+/** Runs `git` with the arguments in a directory: the builder's, behind `gateRunner`. */
+export type GitRunner = (args: readonly string[], cwd: string) => Promise<{ code: number | null; output: string }>;
+
+/**
+ * The agent's clone of the project (plan change LC4; the jobs `fill`, `port` and `hole`): the commit `ref` resolves to, the tree it holds (path to blob
+ * id, what the diff is read against), and a clone of it in `root/agent`, checked out detached at that commit, with no remote: the project's path is not
+ * something to fetch from. `"aborted"` when `aborted()` turned true after a step; a failure says which step failed.
+ */
+export async function cloneProject(
+  git: GitRunner, repo: string, ref: string, root: string, aborted: () => boolean,
+): Promise<{ base: string; known: Map<string, string>; work: string } | { failure: string } | "aborted"> {
+  const rev = await git(["rev-parse", "--verify", `${ref}^{commit}`], repo);
+  if (aborted()) return "aborted";
+  if (rev.code !== 0) return { failure: `the project ${repo} has no commit ${ref}: ${rev.output.trim()}` };
+  const base = rev.output.trim().split("\n").pop() as string;
+  const tree = await git(["ls-tree", "-r", "-z", "--full-tree", base], repo);
+  if (aborted()) return "aborted";
+  if (tree.code !== 0) return { failure: `cannot list the project's tree: ${tree.output.trim()}` };
+  const known = new Map<string, string>();
+  for (const entry of tree.output.split("\0")) {
+    const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+    if (m !== null) known.set(m[2] as string, m[1] as string);
+  }
+  const work = join(root, "agent");
+  const cloned = await git(["clone", "--quiet", "--local", "--no-hardlinks", repo, work], root);
+  if (aborted()) return "aborted";
+  if (cloned.code !== 0 || !existsSync(work)) return { failure: `cannot clone the project: ${cloned.output.trim()}` };
+  const checkedOut = await git(["checkout", "--quiet", "--detach", base], work);
+  if (aborted()) return "aborted";
+  if (checkedOut.code !== 0) return { failure: `cannot check out ${base} in the clone: ${checkedOut.output.trim()}` };
+  const unlinked = await git(["remote", "remove", "origin"], work);
+  if (aborted()) return "aborted";
+  if (unlinked.code !== 0) return { failure: `cannot remove the clone's remote: ${unlinked.output.trim()}` };
+  return { base, known, work };
+}
 
 /** The reason of a build that was aborted, whatever step the abort interrupted. */
 const ABORTED = "the build was aborted";
@@ -111,32 +147,12 @@ export class CodingAgentBuilder implements LibraryBuilder {
       const run = gateRunner(o.run ?? spawnRunner, { settings: o.settings, home: join(root, "gate-home"), ...(o.parentEnv !== undefined ? { parentEnv: o.parentEnv } : {}), ...(o.build?.env !== undefined ? { env: o.build.env } : {}) });
       mkdirSync(join(root, "gate-home"), { recursive: true });
       const git = async (args: readonly string[], cwd: string) => await run("git", [...GIT, ...args], { cwd, ...(options.signal !== undefined ? { signal: options.signal } : {}) });
-      const rev = await git(["rev-parse", "--verify", `${o.ref ?? "HEAD"}^{commit}`], o.repo);
-      if (aborted()) return abortedResult();
-      if (rev.code !== 0) return result("failed", `the project ${o.repo} has no commit ${o.ref ?? "HEAD"}: ${rev.output.trim()}`);
-      const base = rev.output.trim().split("\n").pop() as string;
+      const cloned = await cloneProject(git, o.repo, o.ref ?? "HEAD", root, aborted);
+      if (cloned === "aborted") return abortedResult();
+      if ("failure" in cloned) return result("failed", cloned.failure);
+      const { base, known, work } = cloned;
       provenance.baseCommit = base;
       if (options.approvedBy !== undefined) provenance.approvedBy = options.approvedBy;
-      const tree = await git(["ls-tree", "-r", "-z", "--full-tree", base], o.repo);
-      if (aborted()) return abortedResult();
-      if (tree.code !== 0) return result("failed", `cannot list the project's tree: ${tree.output.trim()}`);
-      const known = new Map<string, string>();
-      for (const entry of tree.output.split("\0")) {
-        const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
-        if (m !== null) known.set(m[2] as string, m[1] as string);
-      }
-
-      // The agent's clone, and a home of its own that holds nothing. The clone keeps no remote: the project's path is not something to fetch from.
-      const work = join(root, "agent");
-      const cloned = await git(["clone", "--quiet", "--local", "--no-hardlinks", o.repo, work], root);
-      if (aborted()) return abortedResult();
-      if (cloned.code !== 0 || !existsSync(work)) return result("failed", `cannot clone the project: ${cloned.output.trim()}`);
-      const checkedOut = await git(["checkout", "--quiet", "--detach", base], work);
-      if (aborted()) return abortedResult();
-      if (checkedOut.code !== 0) return result("failed", `cannot check out ${base} in the clone: ${checkedOut.output.trim()}`);
-      const unlinked = await git(["remote", "remove", "origin"], work);
-      if (aborted()) return abortedResult();
-      if (unlinked.code !== 0) return result("failed", `cannot remove the clone's remote: ${unlinked.output.trim()}`);
 
       const prompt = renderPrompt(spec);
       const argv = renderCommand(o.settings, options.budget, options.timeoutSec);

@@ -7,7 +7,7 @@ import { Journal, newId, statementIdV0 } from "@seshat/core";
 import type { GrowthPoint } from "@seshat/memory";
 import { gateSettings } from "@seshat/scheduler";
 import { armConfig } from "../src/ablation.ts";
-import { BudgetGate, DEFAULT_LONG_TRIAGE_USD, Ledger, LONG_STATEMENT_CHARS, longProofConfigProblems, MAX_PROOF_CHARS, recordTriage, SHORT_PROOF_CHARS, triageOfNodes, triageProblem, type TriageResult, TRIAGE_KIND } from "../src/index.ts";
+import { BudgetGate, DEFAULT_LONG_TRIAGE_USD, DEFAULT_SHOW, DEFAULT_SHOW_ALL, Ledger, lockedViewOf, LONG_STATEMENT_CHARS, longProofConfigProblems, MAX_PROOF_CHARS, recordTriage, SHORT_PROOF_CHARS, triageOfNodes, triageProblem, type TriageResult, TRIAGE_KIND } from "../src/index.ts";
 import { experimentArms } from "../src/experiments.ts";
 import { DEFAULT_CONFIG } from "../src/run.ts";
 import { DEFAULTS_SETS } from "../src/student.ts";
@@ -81,6 +81,17 @@ describe("triageProblem (PA14)", () => {
     for (const depth of [-1, 1.5, "1", true, null]) assert.deepEqual(longProofConfigProblems({ depth }, true), [`longProof.depth must be a whole number of at least 0, got ${String(depth)}`], String(depth));
     assert.deepEqual(longProofConfigProblems({ depth: 1 }, true, false), ["longProof.depth needs line M12 with the option blueprints"]);
     assert.deepEqual(longProofConfigProblems({}, true, false), [], "absent, it asks nothing of the lines");
+  });
+
+  it("checks longProof.freeze, a boolean or the bound of the view of the frozen links (VL5b), and gives the bound", () => {
+    for (const freeze of [true, false, {}, { showAll: 50 }, { showAll: 60, show: 10 }]) assert.deepEqual(longProofConfigProblems({ freeze }, true), [], JSON.stringify(freeze));
+    assert.deepEqual(longProofConfigProblems({ freeze: { show: 0, other: 1 } }, true), ["longProof.freeze.other is not a setting (showAll, show)", "longProof.freeze.show must be a whole number of at least 1, got 0"]);
+    assert.equal(longProofConfigProblems({ freeze: "yes" }, true).length, 1);
+    assert.equal(longProofConfigProblems({ freeze: { showAll: 10 } }, true, false).length, 1, "it needs M12's blueprints");
+    assert.deepEqual([DEFAULT_SHOW_ALL, DEFAULT_SHOW], [40, 20]);
+    assert.deepEqual(lockedViewOf({}), { showAll: 40, show: 20 });
+    assert.deepEqual(lockedViewOf({ freeze: { show: 5 } }), { showAll: 40, show: 5 });
+    assert.equal(lockedViewOf({ freeze: false }), undefined);
   });
 
   it("checks longProof.holeProgress, VL3's continuation while Lean shows progress: a boolean, with M12's blueprints", () => {

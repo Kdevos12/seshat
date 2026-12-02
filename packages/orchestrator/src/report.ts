@@ -103,6 +103,11 @@ export interface RunReport {
    * their hits, apart from `leanChecks`, which counts the provers' and the validator's own. Absent when the run made none.
    */
   leanSearch?: { requests: number; requestMs: number; checks: number; checkMs: number };
+  /**
+   * The external coding agent on holes (plan change EA3, `RunConfig.externalAgent`): the holes handed over, the ones its proof closed (Lean's verdict through
+   * the workbench), the jobs whose agent reported no cost (charged $0), and the dollars charged. Absent when no hole was handed over.
+   */
+  externalAgent?: { holes: number; proved: number; unmetered: number; usd: number };
   /** What lines M2 and M4 did (`graph-report.ts`), from the journal alone. Absent when neither was enabled. */
   graph?: GraphReport;
   /**
@@ -690,6 +695,7 @@ export function buildReport(events: readonly HarnessEvent[]): RunReport {
       ...(p90Ms !== undefined ? { p90Ms } : {}),
     },
     ...(search.requests > 0 || search.checks > 0 ? { leanSearch: search } : {}),
+    ...(externalAgentLine(events) !== undefined ? { externalAgent: externalAgentLine(events) as NonNullable<RunReport["externalAgent"]> } : {}),
     ...(graph !== undefined ? { graph } : {}),
     tools: Object.fromEntries(
       [...tools].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, use]) => [
@@ -742,6 +748,22 @@ function cacheParagraph(cache: CacheReport): string[] {
         ]
       : []),
   ];
+}
+
+/** The external agent's sessions, from M12's `m12_session` records that carry `external` (EA3); undefined when there is none. */
+function externalAgentLine(events: readonly HarnessEvent[]): RunReport["externalAgent"] {
+  const sessions = events.flatMap((e) => {
+    if (e.type !== "node.recorded" || e.data.kind !== "m12_session") return [];
+    const data = e.data.data as { external?: { unmetered?: boolean }; verdict?: string; usd?: number };
+    return data.external === undefined ? [] : [data];
+  });
+  if (sessions.length === 0) return undefined;
+  return {
+    holes: sessions.length,
+    proved: sessions.filter((s) => s.verdict === "proved").length,
+    unmetered: sessions.filter((s) => s.external?.unmetered === true).length,
+    usd: sessions.reduce((sum, s) => sum + (typeof s.usd === "number" ? s.usd : 0), 0),
+  };
 }
 
 function priceGapsParagraph(g: NonNullable<RunReport["priceGaps"]>): string {
@@ -865,6 +887,12 @@ export function renderRunReport(report: RunReport): string {
       ? [
           `Lean search (not in the checks above): ${report.leanSearch.requests} request(s), ${(report.leanSearch.requestMs / 1000).toFixed(1)} s; ` +
             `${report.leanSearch.checks} Lean check(s) of the hits, ${(report.leanSearch.checkMs / 1000).toFixed(1)} s.`,
+        ]
+      : []),
+    ...(report.externalAgent !== undefined
+      ? [
+          `External coding agent: ${report.externalAgent.holes} hole(s) handed over, ${report.externalAgent.proved} accepted by validate (computed), ` +
+            `${money(report.externalAgent.usd)} charged${report.externalAgent.unmetered > 0 ? `; ${report.externalAgent.unmetered} job(s) unmetered (the agent reported no cost)` : ""}.`,
         ]
       : []),
     ...(report.graph !== undefined ? renderGraphReport(report.graph) : []),

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { type Journal, type Json, newId, type Projection } from "@seshat/core";
 import { MAX_SKETCH_CHARS, quotedSketch, screenSketch, sketchOfNodes } from "@seshat/memory";
+import { LEAN_SKETCH_KIND, type LeanSketchRecord, MAX_LEAN_SKETCH_CHARS } from "@seshat/scheduler";
 import { RunSetupError } from "./setup-error.ts";
 import { type HintData, HINT_KIND, humanActor } from "./team.ts";
 
@@ -9,7 +10,7 @@ import { type HintData, HINT_KIND, humanActor } from "./team.ts";
  * problem is registered, as a `hint` node of the problem's claim written by `human:NAME` with `sketch: true`. Nothing in it is a fact or a proof and it
  * changes no status. It reaches the outer prover's first briefing and the planner's prompt of a refinement round, screened (`screenSketch`) and as data.
  */
-export { MAX_SKETCH_CHARS };
+export { MAX_LEAN_SKETCH_CHARS, MAX_SKETCH_CHARS };
 
 /** The actor of a sketch when the run knows no person's name. */
 export const ANONYMOUS_PERSON = "person";
@@ -32,6 +33,46 @@ export function readSketchFile(path: string): string {
   const problem = sketchProblem(text);
   if (problem !== undefined) throw new RunSetupError(`--sketch ${path}: ${problem}`);
   return text;
+}
+
+/**
+ * Whether a `--sketch` file is a Lean sketch (plan change VL6): a file whose name ends in `.lean`. Any other file is a text sketch, read as it always was,
+ * whatever it holds: the extension decides, so that a person's notes that quote Lean keep their meaning.
+ */
+export const isLeanSketchPath = (path: string): boolean => /\.lean$/i.test(path);
+
+/**
+ * Reads `--sketch FILE.lean` (plan change VL6): a `RunSetupError`, before anything is spent, when the file is missing, empty or longer than
+ * `MAX_LEAN_SKETCH_CHARS`. What it says is read with the statement (`leanSketchFor`), once the statement is known.
+ */
+export function readLeanSketchFile(path: string): string {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    throw new RunSetupError(`--sketch ${path}: the file cannot be read (${error instanceof Error ? error.message : String(error)})`, { cause: error });
+  }
+  if (text.trim() === "") throw new RunSetupError(`--sketch ${path}: the sketch is empty`);
+  if (text.length > MAX_LEAN_SKETCH_CHARS) throw new RunSetupError(`--sketch ${path}: the sketch is ${text.length} characters long; the limit for a Lean sketch is ${MAX_LEAN_SKETCH_CHARS}`);
+  return text;
+}
+
+/**
+ * Journals a person's Lean sketch (plan change VL6) once, when the problem is registered: the file as a blob, and a `lean_sketch` node of the problem's claim
+ * written by `human:NAME` (`human:person` without a name). M12 reads it before the first outer session. It changes no status.
+ */
+export function recordLeanSketch(journal: Journal, blobs: { put(text: string): string }, o: { by?: string; claimId: string; problemId: string; text: string }): string {
+  const by = o.by ?? ANONYMOUS_PERSON;
+  const file = blobs.put(o.text);
+  const held = journal.projection.nodes(LEAN_SKETCH_KIND, o.claimId).find((node) => {
+    const data = node.data as Partial<LeanSketchRecord>;
+    return data.problemId === o.problemId && data.by === by && data.file === file;
+  });
+  if (held !== undefined) return held.node_id;
+  const nodeId = newId("nod");
+  const data: LeanSketchRecord = { problemId: o.problemId, by, file, chars: o.text.length };
+  journal.emit("node.recorded", { nodeId, kind: LEAN_SKETCH_KIND, claimId: o.claimId, data: data as unknown as Json }, humanActor(by));
+  return nodeId;
 }
 
 /**

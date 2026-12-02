@@ -15,6 +15,9 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.24354663"
     description: "Version 1.0.0-beta.1"
+  - type: doi
+    value: "10.5281/zenodo.24559580"
+    description: "Version 1.0.0-beta.2"
 version: "1.0.0-beta.2"
 date-released: "2026-11-25"
 license: Apache-2.0

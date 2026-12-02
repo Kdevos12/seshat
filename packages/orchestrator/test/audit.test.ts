@@ -230,4 +230,109 @@ describe("harness audit", () => {
     assert.deepEqual(json.records.map((r) => r.arm), ["a", "a", "b", "b"]);
     assert.equal((readFileSync(join(root, "audit.md"), "utf8").match(/^### Length$/gm) ?? []).length, 2);
   });
+
+  it("fits the planted slopes of a simulated run, and says when there are too few points (plan change VL2)", () => {
+    const blobs = new Map<string, string>();
+    const put = (text: string) => {
+      const h = sha256Hex(text);
+      blobs.set(h, text);
+      return h;
+    };
+    // Three frozen lemmas of 2, 2 and 3 Lean lines (a comment line is not counted).
+    const lemmas = ["lemma aux_l1 : True := by\n  trivial", "lemma aux_l2 : 1 = 1 := by\n  -- a comment\n  rfl", "lemma aux_l3 : 2 = 2 := by\n  skip\n  rfl"];
+    const hashes = lemmas.map(put);
+    const events: unknown[] = [
+      { type: "run.started", data: { runId: "run_vl2" } },
+      { type: "claim.created", data: { claimId: "P", statement: "True" } },
+      { type: "problem.registered", data: { problemId: "p", claimId: "P" } },
+      { type: "attempt.started", data: { attemptId: "a1", claimId: "P" } },
+    ];
+    // Planted: 5000 input tokens plus 300 per frozen link; a check takes 1 s plus 0.25 s per locked-prefix line.
+    let n = 0;
+    const request = (links: number) => {
+      events.push({ type: "attempt.charged", data: { attemptId: "a1", usd: 0.25, inputTokens: 5000 + 300 * links, outputTokens: 10 } });
+      events.push({ type: "model_call.finished", data: { modelCallId: `mc${n}`, line: "M12", problemId: "p", model: "faux/m", outcome: "ok", requestHash: "r", durationMs: 0, usd: 0.625, inputTokens: 5000 + 300 * links, outputTokens: 10 } });
+    };
+    const check = (locked: string[], aux: string, lines: number) => {
+      const code = `import Mathlib\n\n${locked.join("\n\n")}\n\n${AUX_BEGIN}\n${aux}\n${AUX_END}\ntheorem p : True := by\n  ${PROOF_BEGIN}\n  sorry\n  ${PROOF_END}\n`;
+      const id = `tr${n++}`;
+      events.push({ type: "tool_run.started", data: { toolRunId: id, capability: "lean.check", implementation: "x", version: "1", inputHash: put(JSON.stringify({ snippets: [{ id: "s", code }] })) } });
+      events.push({ type: "tool_run.finished", data: { toolRunId: id, outcome: "ok", durationMs: 1000 + 250 * lines } });
+    };
+    const freeze = (k: number) => events.push({ type: "node.recorded", data: { nodeId: `al${k}`, kind: "accepted_lemmas", claimId: "P", data: { attemptId: "a1", problemId: "p", names: [], lemmas: [{ name: `aux_l${k + 1}`, statementId: "s", proofHash: hashes[k] }] } } });
+    request(0);
+    check([], "", 0);
+    // A lemma in the AUX region is not in the locked prefix.
+    check([], lemmas[2] as string, 0);
+    // A resent response is no request of its own.
+    events.push({ type: "attempt.charged", data: { attemptId: "a1", usd: 0, inputTokens: 999999, outputTokens: 0, retry: { retry: 1, error: "reset", delayMs: 1 } } });
+    freeze(0);
+    request(1);
+    check([lemmas[0] as string], lemmas[2] as string, 2);
+    freeze(1);
+    request(2);
+    check([lemmas[0] as string, lemmas[1] as string], "", 4);
+    freeze(2);
+    request(3);
+    check(lemmas, "", 7);
+    // A timed-out check is left out: its time is the limit, not Lean's.
+    events.push({ type: "tool_run.started", data: { toolRunId: "late", capability: "lean.check", implementation: "x", version: "1", inputHash: put(JSON.stringify({ snippets: [{ id: "s", code: lemmas.join("\n") }] })) } });
+    events.push({ type: "tool_run.finished", data: { toolRunId: "late", outcome: "timeout", durationMs: 600000 } });
+    // Holes: h1 refuted, h2 suspected false, h3 abandoned by the refinement round, h4 proved, h5 a hole of h4's redraft, open.
+    const sketch = (id: string, holes: string[], extra: Record<string, unknown> = {}) =>
+      events.push({ type: "node.recorded", data: { nodeId: id, kind: "m12_sketch", claimId: "P", data: { problemId: "p", attemptId: id, submission: "x", names: holes, healthy: true, registered: true, holes, ...extra } } });
+    sketch("s1", ["h1", "h2", "h3"]);
+    sketch("s2", ["h1", "h2", "h4"], { planner: true, round: 1 });
+    sketch("s3", ["h5"], { planner: true, fromInformal: true, redraftOf: "h4" });
+    const session = (claimId: string, usd: number) => events.push({ type: "node.recorded", data: { nodeId: `n${n++}`, kind: "m12_session", claimId: "P", data: { problemId: "p", taskId: "t", claimId, session: 1, ok: false, usd, reasons: [] } } });
+    session("h1", 0.3);
+    session("h2", 0.2);
+    session("h2", 0.1);
+    session("h3", 0.1);
+    session("h4", 0.4);
+    session("h5", 0.5);
+    events.push({ type: "node.recorded", data: { nodeId: "sf", kind: "suspect_false", claimId: "h2", data: { problemId: "p", source: "plausible", checked: false } } });
+    events.push({ type: "claim.status_changed", data: { claimId: "h1", from: "open", to: "refuted" } });
+    events.push({ type: "claim.status_changed", data: { claimId: "h4", from: "open", to: "proved" } });
+    const a = audit({ events: events as HarnessEvent[], blob: (h) => blobs.get(h) });
+    const near = (x: number | undefined, y: number) => assert.ok(x !== undefined && Math.abs(x - y) < 1e-9, `${x} is not ${y}`);
+    assert.equal(a.slopes.checkSeconds.n, 5);
+    near(a.slopes.checkSeconds.slope, 0.25);
+    near(a.slopes.checkSeconds.intercept, 1);
+    assert.equal(a.slopes.inputTokens.n, 8);
+    near(a.slopes.inputTokens.slope, 300);
+    near(a.slopes.inputTokens.intercept, 5000);
+    const w = a.slopes.holeWaste;
+    near(w.usd.false, 0.3);
+    near(w.usd.suspect, 0.3);
+    near(w.usd.abandoned, 0.1);
+    assert.deepEqual(w.holes, { false: 1, suspect: 1, abandoned: 1 });
+    near(w.spendUsd, 3.5);
+    near(w.share, 0.2);
+    near(w.sessionsUsd, 1.6);
+    near(a.lengths[0]?.holeWaste?.share, 0.2);
+    const text = renderAudit(a, "Audit").join("\n");
+    assert.match(text, /locked prefix in the checked code: n = 5: 0\.25 s per line, intercept 1 s\./);
+    assert.match(text, /frozen links of the request's problem: n = 8: 300 tokens per link, intercept 5000 tokens\./);
+    assert.match(text, /\$0\.7000 of \$3\.5000 .*\(20\.0%\)/);
+
+    // Two checks and no frozen link: too few points for the first fit, no spread for the second.
+    const few = audit({ events: events.slice(0, 4).concat(events.filter((e) => ["tool_run.started", "tool_run.finished"].includes((e as { type: string }).type)).slice(0, 4), [events[4], events[5], events[4]]) as HarnessEvent[], blob: (h) => blobs.get(h) });
+    assert.equal(few.slopes.checkSeconds.n, 2);
+    assert.equal(few.slopes.checkSeconds.slope, undefined);
+    assert.match(few.slopes.checkSeconds.reason ?? "", /too few points/);
+    assert.equal(few.slopes.inputTokens.n, 3);
+    assert.match(few.slopes.inputTokens.reason ?? "", /no spread/);
+    const fewText = renderAudit(few, "Audit").join("\n");
+    assert.match(fewText, /n = 2: too few points to fit \(at least 3\)\./);
+    assert.match(fewText, /no hole session recorded/);
+  });
+
+  it("writes the run's slopes into length.json beside the records (plan change VL2)", () => {
+    const { dir } = build();
+    auditCommand(dir, { out: () => undefined });
+    const json = JSON.parse(readFileSync(join(dir, "length.json"), "utf8")) as { slopes: Array<{ arm: string; checkSeconds: { n: number }; holeWaste: { sessionsUsd: number } }> };
+    assert.deepEqual(json.slopes.map((s) => [s.arm, s.checkSeconds.n]), [["run", 0]]);
+    assert.ok(Math.abs((json.slopes[0]?.holeWaste.sessionsUsd ?? 0) - 0.1) < 1e-9);
+  });
 });

@@ -136,7 +136,7 @@ For questions and discussion, join the [Discord server](https://discord.gg/4Dbcn
 
 ## Citing Seshat
 
-If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or "Cite this repository" on GitHub). [CHANGELOG.md](CHANGELOG.md) lists what each version changed. Every release is archived on Zenodo: [10.5281/zenodo.24354662](https://doi.org/10.5281/zenodo.24354662) always points to the latest version, and each version has its own DOI on that page ([10.5281/zenodo.24354663](https://doi.org/10.5281/zenodo.24354663) is 1.0.0-beta.1).
+If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or "Cite this repository" on GitHub). [CHANGELOG.md](CHANGELOG.md) lists what each version changed. Every release is archived on Zenodo: [10.5281/zenodo.24354662](https://doi.org/10.5281/zenodo.24354662) always points to the latest version, and each version has its own DOI on that page ([10.5281/zenodo.24354663](https://doi.org/10.5281/zenodo.24354663) is 1.0.0-beta.1, [10.5281/zenodo.24559580](https://doi.org/10.5281/zenodo.24559580) is 1.0.0-beta.2).
 
 ```bibtex
 @software{devos2026seshat,
@@ -202,6 +202,8 @@ flowchart TB
   m11["Line M11: small models<br/>counter-models,<br/>fingerprints, sequences"]:::wait
   graphhunt["Graph counterexamples (M11.graphs, off)<br/>model-written predicate, batteries to 8 vertices,<br/>local search, families, Lean templates<br/>lean/SeshatLib/Finite"]:::wait
   satenc["SAT encoders (M11.sat, off)<br/>magmas and graphs, lex-leader CNF,<br/>python-sat; UNSAT is evidence only"]:::wait
+  z3recipes["Z3 recipes (CX7: M14.invariants, M8.optima, off)<br/>Spacer invariants, Optimize optima,<br/>read strictly; open conjectures"]:::wait
+  guess["Guessing and growth (CX8, M8.guess)<br/>rsolve, nsimplify, identify, Richardson;<br/>read strictly, every known term checked;<br/>open conjectures"]:::wait
   leanenv["Lean environment<br/>lean/env files, resolver,<br/>environment hash"]:::built
   libbuilder["LibraryBuilder (off by default)<br/>coding agent in a sandbox,<br/>files added to lean/SeshatLib"]:::wait
   libgate["Seshat's gate<br/>diff, fresh lake build, no sorry,<br/>certifier, test lemmas"]:::wait
@@ -209,6 +211,7 @@ flowchart TB
   envbuild["lean-env build<br/>cache get, lake build,<br/>time per package"]:::wait
   m12["Line M12: scheduler<br/>given-clause loop, proof numbers,<br/>subsumption, owners"]:::real
   holes["Named holes of a sketch<br/>claims, a decomposes_into edge<br/>checked by Lean, inner provers<br/>blueprint: holes that use holes,<br/>hole sessions with tools, verdicts,<br/>refinement rounds: a planner call<br/>rewrites the blueprint (CA12)"]:::real
+  externalagent["External coding agent (externalAgent, off)<br/>a hole too hard at the redraft's<br/>maximum depth, one file, its proof<br/>only, through validate"]:::wait
   ladder["Escalation ladder<br/>rungs move up when budget<br/>is spent without Lean progress"]:::built
   m18["Line M18: variant curriculum<br/>rung 1: special cases of a hard<br/>problem, a capped share of budget"]:::wait
   m15["Line M15: archive of decompositions<br/>cells, a Thompson pick of the one to extend,<br/>schemas from closed sub-DAGs"]:::wait
@@ -249,7 +252,7 @@ flowchart TB
     findstat["findstat_identify<br/>FindStat"]:::wait
     litsearch["lit_search<br/>OpenAlex, arXiv, Semantic Scholar,<br/>zbMATH, bench metadata"]:::real
     decide["decide_ask<br/>Jev, a decision-only<br/>model, only to order"]:::wait
-    smtz3["smt_z3<br/>z3 on SMT-LIB, unsat core"]:::built
+    smtz3["smt_z3<br/>z3 on SMT-LIB, unsat core,<br/>Spacer and Optimize engines"]:::built
     vampire["atp_vampire<br/>Vampire on TPTP, SZS status"]:::wait
     eprover["atp_eprover<br/>E on TPTP, SZS status"]:::wait
     proveauto["prove_auto<br/>the battery on one goal"]:::wait
@@ -295,6 +298,7 @@ flowchart TB
   llm -.->|"if asked"| narrative
   narrative -.->|"marked model-written"| account
   solve -->|"one-problem index,<br/>student config"| orchestrator
+  solve -->|"a person's Lean sketch<br/>(--sketch FILE.lean): its holes"| m12
   solve -->|"prose"| signature
   solve -->|"defaults v2"| hotloop
   journal -->|"a finished run"| consolidate
@@ -363,6 +367,13 @@ flowchart TB
   m8 -->|"refuted hypotheses<br/>and their tables"| m14
   m14 -->|"repaired claims,<br/>open, with their concept"| journal
   m14 -->|"repair suggestions<br/>for the next session"| provers
+  m14 -->|"transition systems,<br/>option M14.invariants"| z3recipes
+  m8 -->|"extremal questions,<br/>option M8.optima"| z3recipes
+  z3recipes -->|"HORN clauses,<br/>maximize, minimize"| smtz3
+  z3recipes -->|"open claims derived<br/>from the target, smt_recipe nodes"| journal
+  m8 -->|"integer columns, when the<br/>host has compute.python"| guess
+  guess -->|"recurrences and terms,<br/>never to Sage"| python
+  guess -->|"closed forms and growths<br/>as pool candidates"| m8
   llm <-->|"prompts, tool calls"| provers
   provers --> leancheck & sage
   provers -.->|"--tool, or when Sage<br/>does not answer"| python
@@ -370,6 +381,8 @@ flowchart TB
   m12 -->|"holes as claims,<br/>one prove task each"| holes
   holes -->|"link lemma, hole proofs"| leancheck
   holes -->|"claims, edges, tasks"| journal
+  holes -.->|"too hard at the<br/>redraft's maximum depth"| externalagent
+  externalagent -.->|"the hole's proof only,<br/>submitted through validate"| fast
   m12 -->|"lemmas proved,<br/>with their names"| provers
   journal -->|"spend since the<br/>last Lean progress"| ladder
   ladder -->|"ladder.escalated:<br/>starts the lines of the rung"| journal
@@ -388,7 +401,7 @@ flowchart TB
   battery -->|"Lean files"| leancheck
   battery -->|"a success is submitted<br/>through validate"| fast
   battery -->|"no tactic closed<br/>a goal tagged E6"| certs
-  certs -->|"Gröbner cofactors,<br/>an SDP by clarabel"| python
+  certs -->|"Gröbner cofactors,<br/>a Gram matrix by numpy"| python
   certs -->|"Lean text written from integers,<br/>rationals and the goal's names,<br/>submitted through validate"| fast
   m10 -->|"SMT-LIB, TPTP"| smtz3 & vampire & eprover
   smtz3 & vampire & eprover -->|"unsat is evidence,<br/>premises go to grind,<br/>aesop, hammer"| battery

@@ -8,7 +8,7 @@ import { type FactoryContext, type HealthCheck, type ImplementationFactory, type
 
 /**
  * `compute.python` on Pyodide (plan change CX3, documentation/compute.md): Python with numpy, scipy, sympy, networkx, mpmath,
- * python-sat, highspy, clarabel and gmpy2, compiled to WebAssembly, in a Node process of its own for each scope. Pyodide is not a
+ * python-sat, highspy and gmpy2, compiled to WebAssembly, in a Node process of its own for each scope. Pyodide is not a
  * dependency of the harness: the host profile points at a local copy (`pyodideDir`, `PYODIDE_DIR` in the `local` profile), and
  * without one the implementation is unavailable and says how to install it.
  */

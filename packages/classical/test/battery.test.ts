@@ -8,6 +8,9 @@ import type { ValidateRequest, ValidateResult } from "@seshat/lines";
 import { MemoryStore } from "@seshat/memory";
 import {
   availableTactics,
+  M10_DEFAULTS,
+  NO_EXTRA_TACTICS,
+  readOptions,
   BATTERY_RUN,
   closesWithCheapTactics,
   DEFAULT_SETTINGS,
@@ -189,9 +192,20 @@ describe("the host probe", () => {
   it("reads which optional tactics the host's Lean has", async () => {
     const lean = new ScriptedLean({ hammer: { unknown: true }, canonical: { ok: true }, polyrith: { unknown: true }, bv_decide: { ok: true } });
     const probe = await probeHost(lean, {});
-    assert.deepEqual([...probe.have].sort(), ["bv_decide", "canonical"]);
+    assert.deepEqual([...probe.have].sort(), ["canonical"]);
     assert.deepEqual(probe.missing.sort(), ["hammer", "polyrith"]);
     assert.equal(probe.unreachable, undefined);
+  });
+
+  it("does not ask about decide +kernel, and offers it only where the host says it has it (plan change VL9)", async () => {
+    const lean = new ScriptedLean({ hammer: { ok: true }, canonical: { ok: true }, polyrith: { ok: true } });
+    const probe = await probeHost(lean, {});
+    assert.equal(probe.have.has("decide_kernel"), false);
+    assert.ok(lean.calls.every((call) => !call.code.includes("decide +kernel")), "no probe of it");
+    assert.ok(lean.calls.every((call) => !call.code.includes("bv_decide")), "bv_decide is no tactic of the battery");
+    assert.equal(availableTactics(NO_EXTRA_TACTICS).some((t) => t.script === "decide +kernel"), false);
+    assert.deepEqual(availableTactics({ have: new Set(["decide_kernel"]) }).filter((t) => t.needs !== undefined).map((t) => t.script), ["decide +kernel"]);
+    assert.deepEqual(readOptions({ ...M10_DEFAULTS, packages: "decide_kernel,bv_decide" }).packages, ["decide_kernel", "bv_decide"], "an old profile that names bv_decide still loads");
   });
 
   it("counts a tactic that parses but says it is no longer available as missing (polyrith on Lean 4.27.0)", async () => {

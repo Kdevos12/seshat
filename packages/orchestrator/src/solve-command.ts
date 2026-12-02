@@ -12,13 +12,13 @@ import { classifyStatement, DEFAULT_HEADER, solve, SolveInputError, type Signatu
 import { watchProgress } from "./progress.ts";
 import { type CeilingEstimate, estimateFor, estimateLine, type Measured, measuredSessions } from "./estimate.ts";
 import { COMPUTE_TOOLS } from "./tools.ts";
-import { chooseModel, MIN_CONTEXT_WINDOW, hostComputeTool, LEAN_LSP_TOOL, DEFAULT_DEFAULTS, DEFAULTS_NAMES, type DefaultsName, describeSet, SEARCH_CAPABILITY, SOLVE_SWITCHES, STUDENT_DEFAULT_MAX_USD, studentLines } from "./student.ts";
-import { readSketchFile } from "./sketch.ts";
+import { chooseModel, MIN_CONTEXT_WINDOW, hostComputeTool, LEAN_LSP_TOOL, DEFAULT_DEFAULTS, DEFAULTS_NAMES, type DefaultsName, describeSet, SEARCH_CAPABILITY, SOLVE_SWITCHES, STUDENT_DEFAULT_MAX_USD, setLines } from "./student.ts";
+import { isLeanSketchPath, readLeanSketchFile, readSketchFile } from "./sketch.ts";
 import { personName } from "./team.ts";
 import { resumeBench, type RunConfig, type RunOptions } from "./run.ts";
 import type { CampaignConfig } from "./campaign-config.ts";
 import { runCampaign } from "./campaign.ts";
-import { campaignBase, campaignTurnUsd } from "./campaign-start.ts";
+import { campaignSettings, campaignTurnUsd } from "./campaign-start.ts";
 import { describeSettings, readSettingsFile, type Settings } from "./settings-file.ts";
 
 /** The flags of `harness doctor` and `harness solve` that the commands read. */
@@ -53,7 +53,12 @@ export interface SolveFlags extends DoctorFlags {
   leanSearch?: boolean;
   /** `--consult MODEL` (beta, plan change NL3): `RunConfig.consult` on top of the defaults set (it is in none of them). */
   consult?: NonNullable<RunConfig["consult"]>;
-  /** `--sketch FILE` (CA14): a person's informal proof or hint, read from the file (at most 20 000 characters); journaled once as a hint under the person's name. */
+  /** `--external-agent NAME` with `--external-agent-config FILE` (plan change EA3): `RunConfig.externalAgent` on top of the defaults set (it is in none of them). */
+  externalAgent?: NonNullable<RunConfig["externalAgent"]>;
+  /**
+   * `--sketch FILE` (CA14): a person's informal proof or hint, read from the file (at most 20 000 characters); journaled once as a hint under the person's name.
+   * A file whose name ends in `.lean` is a Lean sketch instead (plan change VL6): a blueprint ending in the target, which line M12 makes the first blueprint.
+   */
   sketch?: string;
   /** `--role ROLE=MODEL`, `--role-setting ROLE.KEY=VALUE` (CA15, CA23): `RunConfig.roles` on top of the defaults set (it is in none of them). */
   roles?: NonNullable<RunConfig["roles"]>;
@@ -339,6 +344,7 @@ export function solveSettings(flags: SolveFlags, file: Settings | undefined): { 
     ...(flags.consolidation === true ? { consolidation: true } : {}),
     ...(flags.consult !== undefined ? { consult: flags.consult } : {}),
     ...(flags.roles !== undefined ? { roles: flags.roles } : {}),
+    ...(flags.externalAgent !== undefined ? { externalAgent: flags.externalAgent } : {}),
     ...(flags.horizon !== undefined ? { horizon: flags.horizon } : {}),
     ...(flags.human !== undefined ? { human: flags.human } : {}),
   };
@@ -369,12 +375,14 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
       io.err("harness campaign never waits for a person: --horizon campaign and --human digest are what it has");
       return 2;
     }
-    settings.base = { ...campaignBase(campaign), ...settings.base };
+    settings.base = campaignSettings(campaign, settings.base);
     if (campaign.offPeak !== false && settings.offpeak === undefined) settings.offpeak = {};
   }
   const statement = readStatement(argument, flags);
   // Read and checked before anything is spent: a file that is missing, empty or too long is a setup error.
-  const sketch = flags.sketch !== undefined ? readSketchFile(flags.sketch) : undefined;
+  // A file whose name ends in `.lean` is a Lean sketch (VL6), read as a blueprint once the statement is known; any other file is a text sketch, as it always was.
+  const leanSketch = flags.sketch !== undefined && isLeanSketchPath(flags.sketch) ? readLeanSketchFile(flags.sketch) : undefined;
+  const sketch = flags.sketch !== undefined && leanSketch === undefined ? readSketchFile(flags.sketch) : undefined;
   const maxUsd = flags.max ?? STUDENT_DEFAULT_MAX_USD;
   const user = personName(flags.as);
 
@@ -402,14 +410,17 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
   // What the allowance buys (UX10), from the sessions of the runs beside this one; a model the library does not know gets no line.
   const estimate = typeof io.models.getModel !== "function" ? undefined : estimateFor({ maxUsd, model, getModel: (p, id) => io.models.getModel(p as never, id as never), prices, measured: measuredSessions(dirname(resolve(flags.out ?? join("runs", "run")))) });
   if (estimate !== undefined) io.out(estimateLine(estimate));
-  io.out(`Defaults: ${defaults}${defaults === DEFAULT_DEFAULTS ? "" : ` (the default is ${DEFAULT_DEFAULTS})`}${describeSet(defaults as DefaultsName, undefined, flags).length > 0 ? `: ${describeSet(defaults as DefaultsName, undefined, flags).join("; ")}` : ""}. Turn an addition off alone with --no-intake, --no-auto-tool, --no-lean-search or --no-tool lean.lsp.`);
+  // The consult tool and the roles as the run will have them: the flags', else the settings file's (the panel writes roles there, MM2).
+  const asked = { ...(settings.base.consult !== undefined ? { consult: settings.base.consult } : {}), ...(settings.base.roles !== undefined ? { roles: settings.base.roles } : {}) };
+  const said = describeSet(defaults as DefaultsName, undefined, asked);
+  io.out(`Defaults: ${defaults}${defaults === DEFAULT_DEFAULTS ? "" : ` (the default is ${DEFAULT_DEFAULTS})`}${said.length > 0 ? `: ${said.join("; ")}` : ""}. Turn an addition off alone with --no-intake, --no-auto-tool, --no-lean-search or --no-tool lean.lsp.`);
   if (file !== undefined) io.out(describeSettings(file, settings.fromFile, settings.overruled));
   const switches = effectiveSwitches(flags, defaults as DefaultsName);
   if ("conflict" in switches) {
     io.err(switches.conflict);
     return 2;
   }
-  io.out(`Host: ${host}. Lines: ${(settings.lines ?? studentLines(defaults as DefaultsName)).join(", ")}, with the budget gate and the probe first.`);
+  io.out(`Host: ${host}. Lines: ${setLines(defaults as DefaultsName, { ...(settings.lines !== undefined ? { lines: settings.lines } : {}), base: settings.base }).join(", ")}, with the budget gate and the probe first.`);
   io.out(outsideLine(flags, io.ask !== undefined || process.stdin.isTTY === true));
 
   // The machine: what a run cannot start without is said now, in words, and nothing is spent.
@@ -473,6 +484,7 @@ export async function solveCommand(argument: string, flags: SolveFlags, io: Comm
       header: DEFAULT_HEADER,
       checker: new RegistryLeanChecker(checkerRegistry, { actor: "orchestrator" }),
       ...(sketch !== undefined ? { sketch } : {}),
+      ...(leanSketch !== undefined ? { leanSketch } : {}),
       ...(turnUsd !== undefined ? { turnUsd } : {}),
       ...(settings.offpeak !== undefined ? { offpeak: settings.offpeak } : {}),
       ...(settings.lines !== undefined ? { lines: settings.lines } : {}),

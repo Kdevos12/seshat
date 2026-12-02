@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { RunSetupError } from "./setup-error.ts";
 import { checkConfig, DEFAULT_CONFIG, type RunConfig } from "./run.ts";
 import { RUN_PARAMETERS, SOLVE_OWN_FLAGS, settingsFileAccepts } from "./parameters.ts";
+import { expandEnv } from "./library-build-command.ts";
 
 /**
  * The settings file of `harness run` and `harness solve` (`--settings FILE`, documentation/quickstart.md): a JSON object whose keys are
@@ -122,7 +123,27 @@ export function readSettingsFile(path: string, command: SettingsCommand): Settin
   } catch {
     throw new RunSetupError(`--settings ${path} is not valid JSON`);
   }
-  return parseSettings(raw, command, `--settings ${path}`);
+  const settings = parseSettings(raw, command, `--settings ${path}`);
+  return { ...settings, values: withAgentKeys(settings.values, process.env, `--settings ${path}`) };
+}
+
+/**
+ * The file's `externalAgent` with its `${env:NAME}` read from the environment, as `--external-agent-config` reads its file (plan change EA6): the file
+ * keeps the references (the settings panel writes them as typed, never a value), and every value they expanded to goes to `externalAgent.secrets`, which
+ * the job hides in what it records and `run.started` never holds. A variable that is not set is a setup error. Without `externalAgent`: the values as read.
+ */
+export function withAgentKeys(values: Partial<RunConfig>, env: Readonly<Record<string, string | undefined>>, source: string): Partial<RunConfig> {
+  const agent = values.externalAgent;
+  if (agent === undefined) return values;
+  const { secrets: _given, ...settings } = agent;
+  const expanded: string[] = [];
+  let read: unknown;
+  try {
+    read = expandEnv(settings, env, expanded);
+  } catch (error) {
+    throw new RunSetupError(`${source}: externalAgent: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { ...values, externalAgent: { ...(read as NonNullable<RunConfig["externalAgent"]>), ...(expanded.length > 0 ? { secrets: [...new Set(expanded)] } : {}) } };
 }
 
 /**

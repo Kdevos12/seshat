@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { STRATEGIES } from "@seshat/memory";
 import {
-  applies, ASK_MAX, bankOf, BUILTIN_CARDS, bucketOf, cardProblems, checkBank, DIRECTIVE_CARDS, DIRECTIVE_TEXTS, FAMILIES, FAMILY_STRATEGY,
+  applies, ASK_MAX, bankOf, BUILTIN_CARDS, bucketOf, cardProblems, checkBank, DIRECTIVE_CARDS, DIRECTIVE_TEXTS, EXPLORATION_CARDS, FAMILIES, FAMILY_STRATEGY,
   bankProposals, heuristicReport, heuristicStats, historyOf, overlaps, parseCard, renderCardLine, renderHeuristicReport, STARTER_CARDS, statementFeatures, strategyOfCard,
   type CardContext, type CardLine, type HeuristicCard,
 } from "../src/index.ts";
@@ -60,6 +60,59 @@ describe("the built-in bank", () => {
     assert.equal(strategyOfCard({ family: "induction", level: "tactic" }), "induction");
     assert.equal(strategyOfCard({ family: "induction", level: "strategy" }), undefined, "a strategy card is neutral");
     assert.equal(strategyOfCard({ family: "vary", level: "tactic" }), undefined, "a family without a label is neutral");
+  });
+});
+
+describe("the CPU exploration cards (CX10)", () => {
+  // A statement of each move's kind, with the domains its problem would carry, the bucket it falls in, and its card.
+  const MOVES: ReadonlyArray<{ card: string; move: RegExp; statement: string; domains: string[]; bucket: string }> = [
+    { card: "invariant.modular_obstruction", move: /\bE6\b/, statement: "(x y : ℤ) : x ^ 2 - 3 * y ^ 2 ≠ 2", domains: ["msc:11"], bucket: "msc:11|inequality" },
+    { card: "compute.groebner_cofactors", move: /\bE6\b/, statement: "(x y : ℝ) (h₁ : x + y = 2) (h₂ : x * y = 1) : x ^ 3 + y ^ 3 = 2", domains: ["msc:13"], bucket: "msc:13|real" },
+    { card: "bounds.sos_then_boxes", move: /\bE6\b.*\bE8\b/, statement: "(x y : ℝ) : 2 * x * y ≤ x ^ 2 + y ^ 2", domains: ["msc:26"], bucket: "msc:26|inequality+real" },
+    { card: "counterexample.sat_encoding", move: /\bE2\b.*\bE3\b/, statement: "(M : Type) [Mul M] (h : ∀ x y : M, x * y = y * x) : ∀ x y z : M, x * (y * z) = (x * y) * z", domains: ["msc:08"], bucket: "msc:08|plain" },
+    { card: "extremal.local_search", move: /\bE2\b.*\bE9\b/, statement: "∃ S : Finset ℕ, S ⊆ Finset.range 40 ∧ S.card = 7 ∧ ∀ a ∈ S, ∀ b ∈ S, ∀ c ∈ S, ∀ d ∈ S, a + b = c + d → a = c ∨ a = d", domains: ["msc:05"], bucket: "msc:05|forall_nat+exists" },
+    { card: "invariant.horn_clauses", move: /\bE5\b/, statement: "(a b : ℕ → ℤ) (h0 : a 0 = 0 ∧ b 0 = 1) (hs : ∀ n, a (n + 1) = a n + 2 ∧ b (n + 1) = b n + 2) : ∀ n, a n < b n", domains: [], bucket: "msc:none|forall_nat+inequality" },
+    { card: "extremal.optimize", move: /\bE9\b/, statement: "IsLeast {n : ℤ | ∃ x y : ℤ, 0 ≤ x ∧ 0 ≤ y ∧ 0 < n ∧ n = 6 * x + 10 * y} 6", domains: [], bucket: "msc:none|exists+inequality" },
+    { card: "compute.sequence_guess", move: /\bE4\b.*\bE12\b/, statement: "(a : ℕ → ℤ) (h0 : a 0 = 1) (hs : ∀ n, a (n + 1) = 2 * a n + 1) : ∀ n, a n = 2 ^ (n + 1) - 1", domains: [], bucket: "msc:none|forall_nat+function_equation" },
+  ];
+
+  it("load into the bank a run draws from, as built-in cards checked like the others", () => {
+    assert.deepEqual(EXPLORATION_CARDS.map((c) => c.id), MOVES.map((m) => m.card), "one card per move the CX stages serve");
+    const bank = bankOf();
+    for (const c of EXPLORATION_CARDS) {
+      assert.deepEqual(cardProblems(c), [], c.id);
+      assert.equal(bank.find((b) => b.id === c.id)?.origin, "builtin", c.id);
+      assert.ok(BUILTIN_CARDS.includes(c), c.id);
+      assert.equal(c.level, "tactic", c.id);
+      assert.ok(c.when !== undefined && (c.when.features !== undefined || c.when.anyFeatures !== undefined || c.when.domains !== undefined), `${c.id} keys on the statement`);
+      assert.ok((c.tools ?? []).length > 0, `${c.id} names the capabilities that serve it`);
+    }
+    assert.equal(STARTER_CARDS.some((c) => EXPLORATION_CARDS.includes(c)), false, "the starter cards are unchanged");
+  });
+
+  it("each name its move (E1 to E12) and the CX stage and option that serve it", () => {
+    for (const { card: id, move } of MOVES) {
+      const c = EXPLORATION_CARDS.find((x) => x.id === id) as HeuristicCard;
+      assert.match(c.source, /^Seshat's plan change CX10: moves? E\d/, id);
+      assert.match(c.source, move, id);
+      assert.match(c.source, /\(CX[4-8]\b[^)]*\boptions? \w+/, `${id} names its stage and option`);
+    }
+  });
+
+  it("apply to a statement of their move's kind, filed under its bucket, and not to a plain statement", () => {
+    for (const { card: id, statement, domains, bucket } of MOVES) {
+      const c = EXPLORATION_CARDS.find((x) => x.id === id) as HeuristicCard;
+      const features = statementFeatures(statement);
+      assert.equal(bucketOf(domains, features), bucket, id);
+      assert.equal(applies(c, context({ domains, features, attempts: 0 })), true, id);
+      assert.equal(applies(c, context({ domains: [], features: statementFeatures(": 1 + 1 = 2"), attempts: 0 })), false, id);
+    }
+  });
+
+  it("keep to their kind: a card of an integer equation, a finite structure or a polynomial identity is not offered a real inequality", () => {
+    const features = statementFeatures("(x y : ℝ) : 2 * x * y ≤ x ^ 2 + y ^ 2");
+    const offered = EXPLORATION_CARDS.filter((c) => applies(c, context({ domains: ["msc:11"], features, attempts: 0 }))).map((c) => c.id);
+    assert.deepEqual(offered, ["bounds.sos_then_boxes"]);
   });
 });
 

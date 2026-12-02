@@ -32,6 +32,11 @@ export interface RealizeOptions {
    */
   signal?: AbortSignal;
   log?: (text: string) => void;
+  /**
+   * A claim's header may be the root's header with context commands under it (a blueprint's definitions, task 51 and plan change VL5a): the composition puts those
+   * commands at the head of its AUX region, once each, instead of refusing headers that differ (`composeProof`). Off: the claims must share one header.
+   */
+  contextHeaders?: boolean;
 }
 
 export interface Realized {
@@ -57,7 +62,7 @@ export async function realize(o: RealizeOptions): Promise<Realized[]> {
   const minLevel = o.minLevel ?? "candidate";
   const limit = o.limit ?? 8;
   const tried = o.tried ?? new Set<string>();
-  const source = o.source ?? memorySource(o.memory, o.headerOf);
+  const source = o.source ?? memorySource(o.memory, o.headerOf, o.contextHeaders === true ? { contextHeaders: true } : {});
   const results: Realized[] = [];
   let submitted = 0;
   const stopped = () => o.signal?.aborted === true;
@@ -82,7 +87,7 @@ export async function realize(o: RealizeOptions): Promise<Realized[]> {
         ...(o.problemId !== undefined ? { problemId: o.problemId } : {}),
         signature,
       };
-      const composition = await composeProof(why.tree, source, o.headerOf);
+      const composition = await composeProof(why.tree, source, o.headerOf, o.contextHeaders === true ? { contextHeaders: true } : {});
       if (!composition.ok) {
         o.memory.recordNode({ kind: DERIVATION_KIND, claimId: fact.claim, data: { ...record, reasons: [composition.reason] } });
         results.push({ fact, level: why.level, rule: record.rule, verdict: "skipped", reasons: [composition.reason] });

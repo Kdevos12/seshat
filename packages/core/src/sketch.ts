@@ -165,10 +165,25 @@ function indentBlock(text: string, indent: string): string {
  * The file the prover edits: the original with the two editable regions marked. `view`: the locked lemmas show their statements only
  * (`lockedStatements`), for what the model reads; Lean's lines are those of the full file, which the view says.
  */
-export function renderSketch(sketch: Sketch, aux = "", proof = sketch.originalProof, view = false): string {
+export function renderSketch(sketch: Sketch, aux = "", proof = sketch.originalProof, view = false, bound?: LockedBound): string {
   if (!view || sketch.locked === undefined) return assemble(sketch, { aux, proof }, true);
-  return assemble({ ...sketch, locked: lockedStatements(sketch.locked) }, { aux: withoutLocked(aux, sketch.locked), proof }, true);
+  return assemble({ ...sketch, locked: lockedStatements(sketch.locked, bound) }, { aux: withoutLocked(aux, sketch.locked), proof }, true);
 }
+
+/**
+ * How many locked lemmas the view shows (plan change VL5b): past `showAll` lemmas or theorems in the locked prefix, only the `show` that `rank` puts first
+ * (the names it returns, best first; the caller ranks them against the current goal), with one line that says how many are hidden. Definitions and other
+ * commands are always shown. At or below `showAll` the view is what it was.
+ */
+export interface LockedBound {
+  showAll: number;
+  show: number;
+  rank: (lemmas: ReadonlyArray<{ name: string; statement: string }>) => readonly string[];
+}
+
+/** The line of a bounded view that says how many locked lemmas it does not show. */
+export const hiddenLockedNote = (hidden: number, shown: number): string =>
+  `-- ${hidden} more lemma(s) proved by Lean are locked here and not shown (the ${shown} shown are those closest to the goal); library_search, where the run has it, finds them, marked "proved in this problem"`;
 
 const sameText = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
 
@@ -211,17 +226,36 @@ export const lockedNames = (locked: string): string[] => lockedCommands(locked).
  * The locked prefix as the model reads it: each lemma or theorem by its statement with the proof left out (a comment says so), definitions and
  * other commands as they are. The size follows the statements, not the proofs.
  */
-export function lockedStatements(locked: string): string {
+export function lockedStatements(locked: string, bound?: LockedBound): string {
+  const kept = keptLocked(locked, bound);
+  let hidden = 0;
   const shown = splitCommands(locked).flatMap((c) => {
     const head = c.kind === "code" ? readDeclarationHead(c.text.trimEnd()) : undefined;
     if (head === undefined || (head.keyword !== "lemma" && head.keyword !== "theorem")) return [c.text.trimEnd()];
+    if (kept !== undefined && !kept.has(head.name)) {
+      hidden += 1;
+      return [];
+    }
     try {
       return [`${head.keyword} ${head.name} ${prepareSketch(c.text.trimEnd(), head.name).statement} -- proved by Lean, the proof is not shown`];
     } catch {
       return [c.text.trimEnd()];
     }
   });
+  if (hidden > 0) shown.push(hiddenLockedNote(hidden, (kept as Set<string>).size));
   return `${shown.join("\n")}\n`;
+}
+
+/** The names of the locked lemmas a bounded view shows, or undefined when it shows them all (no bound, or at most `showAll` of them). */
+function keptLocked(locked: string, bound: LockedBound | undefined): Set<string> | undefined {
+  if (bound === undefined) return undefined;
+  const lemmas = lockedCommands(locked).flatMap((c) => {
+    const head = readDeclarationHead(c.text);
+    return head !== undefined && (head.keyword === "lemma" || head.keyword === "theorem") ? [{ name: c.name, statement: c.statement }] : [];
+  });
+  if (lemmas.length <= bound.showAll) return undefined;
+  const names = new Set(lemmas.map((l) => l.name));
+  return new Set(bound.rank(lemmas).filter((name) => names.has(name)).slice(0, Math.max(0, bound.show)));
 }
 
 export interface Submission {

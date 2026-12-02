@@ -107,3 +107,120 @@ export function setLineOption(text: string, line: string, name: string, kind: Li
   else typed[line] = here;
   return Object.keys(typed).length === 0 ? "" : JSON.stringify(typed);
 }
+
+/** The object a JSON setting holds, or undefined when its text is not one (the JSON box then stays the only editor); the empty text is `{}`. */
+export function jsonObject(text: string): Record<string, unknown> | undefined {
+  if (text.trim() === "") return {};
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The JSON text with the value at `path` set, or removed when `value` is undefined: an object left empty on the way is removed too, and nothing left at all
+ * is the empty text (the key is then not sent). The other keys of the object stay as they were, so a field never drops what the JSON box set.
+ */
+export function setJsonPath(text: string, path: readonly string[], value: unknown): string {
+  const root = jsonObject(text) ?? {};
+  const put = (object: Record<string, unknown>, at: number): Record<string, unknown> => {
+    const key = path[at] as string;
+    const out = { ...object };
+    if (at === path.length - 1) {
+      if (value === undefined) delete out[key];
+      else out[key] = value;
+      return out;
+    }
+    const child = out[key];
+    const inner = put(typeof child === "object" && child !== null && !Array.isArray(child) ? (child as Record<string, unknown>) : {}, at + 1);
+    if (Object.keys(inner).length === 0) delete out[key];
+    else out[key] = inner;
+    return out;
+  };
+  const next = put(root, 0);
+  return Object.keys(next).length === 0 ? "" : JSON.stringify(next);
+}
+
+/** A variable reference, `${env:NAME}`: the only form in which the panel writes a value of the agent's `env`. */
+const REFERENCE = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
+
+/**
+ * The agent's `env` as the panel's field reads it: `NAME` passes the variable of that name, `NAME=OTHER` passes the variable OTHER under the name NAME,
+ * separated by commas or spaces. Each becomes a reference, `${env:OTHER}`, never a value: `solve` reads the variable when it starts, and the file holds
+ * the reference. Undefined: nothing named.
+ */
+export function envOf(text: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const part of text.split(/[\s,]+/).filter((x) => x !== "")) {
+    const [name = "", from] = part.split("=", 2);
+    if (name === "") continue;
+    out[name] = `\${env:${from === undefined || from === "" ? name : from}}`;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/** The field's text of an `env` object, or undefined when a value is not a reference (the JSON box stays its editor, and the server refuses it). */
+export function envText(env: unknown): string | undefined {
+  if (env === undefined) return "";
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return undefined;
+  const parts: string[] = [];
+  for (const [name, value] of Object.entries(env as Record<string, unknown>)) {
+    const m = typeof value === "string" ? REFERENCE.exec(value) : null;
+    if (m === null) return undefined;
+    parts.push(m[1] === name ? name : `${name}=${m[1]}`);
+  }
+  return parts.join(", ");
+}
+
+/** A command typed in one field: its words, split on whitespace; undefined when there are none. */
+export function argvOf(text: string): string[] | undefined {
+  const words = text.split(/\s+/).filter((w) => w !== "");
+  return words.length === 0 ? undefined : words;
+}
+
+/** What the server says of the agents (`GET /api/parameters`, `externalAgent`): the names, the transports, the caps' defaults, which default commands report a cost. */
+export interface AgentChoices {
+  agents: string[];
+  transports: string[];
+  defaults: { maxHoles: number; rounds: number; timeoutSec: number };
+  metered: Array<{ agent: string; transport: string }>;
+}
+
+/**
+ * Whether the agent the settings name reports a cost Seshat reads: its default command for its transport is in `metered`, and the settings give no
+ * `command` of their own (the rule of `reportsCost`, read from the server's list, not restated here). An unmetered agent is refused at the run's setup
+ * unless `allowUnmetered`.
+ */
+export function isMetered(settings: Readonly<Record<string, unknown>>, choices: Pick<AgentChoices, "metered">): boolean {
+  if (settings.command !== undefined) return false;
+  const transport = typeof settings.transport === "string" ? settings.transport : "cli";
+  return choices.metered.some((m) => m.agent === settings.agent && m.transport === transport);
+}
+
+/** The value at `path` of a JSON object, or undefined when a step on the way is not an object. */
+export function getPath(object: unknown, path: readonly string[]): unknown {
+  let here = object;
+  for (const key of path) {
+    if (typeof here !== "object" || here === null || Array.isArray(here)) return undefined;
+    here = (here as Record<string, unknown>)[key];
+  }
+  return here;
+}
+
+/** A model as the pickers of `roles` list it (MM2): `provider/id`, and its price as `harness models PROVIDER` prints it. */
+export function modelLabel(m: { name: string; inputPrice: number; outputPrice: number }): string {
+  return `${m.name} ($${m.inputPrice}/$${m.outputPrice} per million input/output tokens)`;
+}
+
+/**
+ * Whether the panel can show `roles` as pickers (MM2): an object whose roles (and their `deeper`) are objects, each `model` text where given. Anything
+ * else keeps the JSON box alone, and the server says what is wrong with it.
+ */
+export function rolesReadable(text: string): boolean {
+  const roles = jsonObject(text);
+  if (roles === undefined) return false;
+  const use = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && ((v as { model?: unknown }).model === undefined || typeof (v as { model?: unknown }).model === "string");
+  return Object.values(roles).every((r) => use(r) && ((r as { deeper?: unknown }).deeper === undefined || use((r as { deeper?: unknown }).deeper)));
+}

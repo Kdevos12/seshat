@@ -133,6 +133,8 @@ export interface LengthRecord {
   checkTimes: Array<{ chars: number; ms: number }>;
   stopReasons: Record<string, number>;
   reference?: ReferenceLength;
+  /** What the problem's hole sessions spent on holes that end false, suspect or abandoned (plan change VL2); absent when it had no `m12_session` record. */
+  holeWaste?: HoleWaste;
 }
 
 export interface LengthBucketRow {
@@ -153,4 +155,52 @@ export function lengthBuckets(records: readonly LengthRecord[]): LengthBucketRow
     const med = median(lines);
     return { bucket, total: mine.length, certified: certified.length, ...(med !== undefined ? { medianCertifiedLines: med } : {}) };
   });
+}
+
+/** The fewest points a slope is fitted on (plan change VL2): with two, the line passes through both and says nothing. */
+export const MIN_FIT_POINTS = 3;
+
+/** A least-squares line `y = intercept + slope * x` over `n` points; `slope` absent with `reason` when the points cannot give one. */
+export interface LineFit {
+  n: number;
+  slope?: number;
+  intercept?: number;
+  /** Why there is no slope: too few points, or every point has the same x. */
+  reason?: string;
+}
+
+/** The ordinary least-squares line through the points (plan change VL2): no weights, no outlier rule. */
+export function fitLine(points: ReadonlyArray<{ x: number; y: number }>): LineFit {
+  const n = points.length;
+  if (n < MIN_FIT_POINTS) return { n, reason: `too few points to fit (at least ${MIN_FIT_POINTS})` };
+  const mx = points.reduce((s, p) => s + p.x, 0) / n;
+  const my = points.reduce((s, p) => s + p.y, 0) / n;
+  const sxx = points.reduce((s, p) => s + (p.x - mx) ** 2, 0);
+  if (sxx === 0) return { n, reason: `every point has x = ${mx}: no spread to fit a slope on` };
+  const slope = points.reduce((s, p) => s + (p.x - mx) * (p.y - my), 0) / sxx;
+  return { n, slope, intercept: my - slope * mx };
+}
+
+/** What the hole sessions of a problem spent on holes that end false, suspect, or abandoned by a refinement round (plan change VL2). */
+export interface HoleWaste {
+  /** Dollars of the `m12_session` records of those holes, by how the hole ends (a hole counts once, in the first that applies). */
+  usd: { false: number; suspect: number; abandoned: number };
+  /** The holes in each class. */
+  holes: { false: number; suspect: number; abandoned: number };
+  /** Dollars of every `m12_session` record of the problem. */
+  sessionsUsd: number;
+  /** The problem's spend, as the dossier counts it. */
+  spendUsd: number;
+  /** The three classes' dollars over `spendUsd`; absent when nothing was spent. */
+  share?: number;
+}
+
+/** The run-level measures of plan change VL2: two slopes and a share. */
+export interface LengthSlopes {
+  /** Lean seconds per `lean.check` run (y) against the Lean lines of the locked prefix in the code it checked (x). */
+  checkSeconds: LineFit;
+  /** Input tokens per model request (y) against the frozen links of the request's problem when it was made (x). */
+  inputTokens: LineFit;
+  /** The problems' hole waste summed (`HoleWaste`), over the problems' spend summed. */
+  holeWaste: HoleWaste;
 }

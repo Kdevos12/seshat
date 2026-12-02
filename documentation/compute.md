@@ -163,7 +163,7 @@ case fails, run the contract again with `--out FILE` to keep every output.
 Plan change CX3 (Ruling 47): a compute tool for the machine that has neither Docker nor a 4 GB
 SageMath, such as a student's laptop. `compute.python` runs Python 3.14 code in
 [Pyodide](https://pyodide.org) (MPL-2.0), CPython compiled to WebAssembly, with the packages
-Pyodide ships for it: numpy, scipy, sympy, networkx, mpmath, python-sat, highspy, clarabel and gmpy2.
+Pyodide ships for it: numpy, scipy, sympy, networkx, mpmath, python-sat, highspy and gmpy2.
 It is the same kind of tool as `compute.sage`: `direct`, stateful, the input `code` and an optional
 `timeout` (60 seconds by default, at most 300), and the output `result_type`, `result` (Python's
 `repr` of the last line's value), `stdout` and `elapsed_ms`. Its implementation `pyodide` (factory
@@ -178,7 +178,7 @@ Node that runs the harness, and no Python on the machine.
   each health check has a scope of its own too.
 - A module the code imports from the package set is loaded on that call, from the local copy; a
   module outside the set is an `ImportError`. The time a package takes to load counts in the call's
-  time limit (scipy and clarabel take a few seconds on a first import).
+  time limit (scipy takes a few seconds on a first import).
 - A call past its `timeout` cannot be interrupted inside WebAssembly, so its process is killed: the
   call fails with "timed out after N s: the interpreter was stopped, and this session's variables
   were discarded", and the next call of the scope starts a new, empty interpreter. A process that
@@ -207,7 +207,7 @@ Each interpreter is a Node process started with:
 | Processes and workers | refused by `--permission` (no `--allow-child-process`, no `--allow-worker`); `process.kill`, `process.execve` and `process.dlopen` throw once the process is sealed. |
 | Environment | empty (Windows keeps `SystemRoot`): none of the harness's keys reaches the process that runs the model's code. Python's `HOME` is `/scratch`. |
 | JavaScript | Pyodide is given an empty object as its `js` module, and `js` and `pyodide_js` are unregistered. Every module that reaches JavaScript is refused to the call's code by prefix: `pyodide` and its submodules (`pyodide.ffi`, `pyodide._core`, `pyodide.http`, ...), `_pyodide` and its submodules, `_pyodide_core` (which holds `to_js` and `create_proxy`), `js` and `pyodide_js`. Pyodide's own modules are imported first, so that what Pyodide runs later to load a package has its names; then they are removed from `sys.modules` (again before each call), and the attributes of other modules that hold one of them or one of their functions or classes are deleted. The refusal is an import hook (`builtins.__import__` and a finder first on `sys.meta_path`) that lets an import through only when the code asking for it is itself one of Pyodide's modules. |
-| Network | the process is sealed once Pyodide is loaded and before any Python runs (`seal` in `python-child.ts`), because Node 22's permission model does not restrict the network and JavaScript that Python reaches past the import guard could otherwise import `node:net`: a module loader hook refuses `net`, `tls`, `dgram`, `dns`, `http`, `https`, `http2`, `child_process`, `cluster`, `worker_threads`, `inspector` and `module` (dynamic `import()` included); `process.getBuiltinModule`, `process.binding` and `process._linkedBinding` throw and cannot be put back; the globals that reach the network (`fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource`, and `fetch`'s dispatcher) are deleted. Pyodide's socket file system is not turned on; packages are read from the local copy, never downloaded (`packageBaseUrl` is the local directory). |
+| Network | the process is sealed once Pyodide is loaded and before any Python runs (`seal` in `python-child.ts`), because Node 22's permission model does not restrict the network and JavaScript that Python reaches past the import guard could otherwise import `node:net`: a module loader hook refuses `net`, `tls`, `dgram`, `dns`, `http`, `https`, `http2`, `child_process`, `cluster`, `worker_threads`, `inspector` and `module` (dynamic `import()` included); `process.getBuiltinModule`, `process.binding` and `process._linkedBinding` throw and cannot be put back (before Pyodide loads, `process.binding`, which the permission model refuses outright, answers only `"constants"` with `node:fs`'s open flags, the one call Pyodide's Emscripten file system makes while it loads); the globals that reach the network (`fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource`, and `fetch`'s dispatcher) are deleted. Pyodide's socket file system is not turned on; packages are read from the local copy, never downloaded (`packageBaseUrl` is the local directory). |
 | Memory | Python's memory is WebAssembly memory, capped at `memoryMb` (2048 MB): a growth past it is refused, which Python sees as a `MemoryError`, and the session lives on. The JavaScript heap is capped by `--max-old-space-size` at `heapMb` (1024 MB); past it the process dies and the call fails. |
 | Time | the call's `timeout`, then the process is killed. |
 
@@ -246,18 +246,21 @@ own; the wheels can be added next to them from the release's `full/` directory
 | Package | Version | For |
 |---|---|---|
 | numpy | 2.4.6 | arrays, linear algebra |
-| scipy | 1.18.0 | sparse matrices, optimization (clarabel needs it) |
+| scipy | 1.18.0 | sparse matrices, optimization |
 | sympy | 1.14.0 | exact and symbolic algebra, Gröbner bases (`groebner`), `rsolve`, `nsimplify` |
 | networkx | 3.6.1 | graphs |
 | mpmath | 1.4.1 | arbitrary precision, `identify` |
 | python-sat | 1.8.dev26 | SAT solvers (`pysat.solvers`) |
 | highspy | 1.13.1 | linear and mixed-integer programming (HiGHS) |
-| clarabel | 0.11.1 | conic and semidefinite programming |
 | gmpy2 | 2.3.0 | fast big integers and rationals |
 
-Not verified: the archive's name and its layout are those of Pyodide's earlier releases; the
-versions above were read from the lock file of the npm package `pyodide@314.0.7`. No interpreter
-of this release has been started from the harness (see "Not done yet").
+The release also ships clarabel 0.11.1, which is not in the set: its solver stops inside Pyodide with a
+WebAssembly error ("null function or function signature mismatch"). Nothing of the harness imports it; line M10's
+sums of squares use numpy's `eigh` and `lstsq` instead ([classical.md](classical.md#the-certificate-stage-plan-change-cx4)).
+
+The release archive's layout and the package versions above have been checked against a real
+copy of Pyodide 314.0.7 on Linux, from which the harness starts an interpreter in about three
+seconds.
 
 ### Settings
 
@@ -285,9 +288,15 @@ and the plan names `local` alone for Pyodide; a server that wants it adds the sa
 problem "the host's compute tool" (CA17, `RunConfig.autoTool`): the first of `COMPUTE_TOOLS`
 (`compute.sage`, then `compute.python`, in `@seshat/classical`'s `compute.ts`, which the orchestrator's
 `tools.ts` re-exports) that the host offers. The same file orders the tools for a caller that needs a
-package only one of them has (`computeOrder(["clarabel"])` puts `compute.python` first, for line M10's
-certificate stage; `computeOrder(["pysat"])` does the same for line M11's SAT encoders, plan change CX6,
-[models.md](models.md#sat-encoders)), and its `registryCompute` passes to the next tool when a call finds one unavailable. When the run pins its
+package only one of them has (`computeOrder(["numpy"])` puts `compute.python` first, for line M10's
+certificate stage, whose sums of squares import numpy; `computeOrder(["pysat"])` does the same for line M11's SAT encoders, plan change CX6,
+[models.md](models.md#sat-encoders)), and its `registryCompute` passes to the next tool when a call finds one unavailable.
+A call's code may be one text, or a text per capability (`ComputeCode`, such as `{ "compute.python": ..., "compute.sage":
+... }`) when the code differs between the two: Sage refuses every `import`, so Python code that imports a module
+cannot run there. The tool then runs the text written for the capability that answers, passes over one the code has none
+for (without marking it unavailable), and throws `ComputeUnsuited`, with nothing sent, when the only tools left have
+none: line M10's sums of squares, whose program imports numpy, is skipped that way on Sage alone
+([classical.md](classical.md#the-certificate-stage-plan-change-cx4)). When the run pins its
 tools at its start and that tool does not answer, the next one the host offers takes its place
 (`computeFallbacks`, `pinTools`): the run logs "compute.sage cannot be reached ...: compute.python is
 used in its place" and records `compute.python` as its `autoTool`; the prompt's hash in `run.started`
@@ -296,22 +305,26 @@ provers get. Sage stays the tool wherever it
 answers. The first cases the harness computes for a parameterised statement
 ([induction.md](induction.md#the-first-cases-the-harness-pushes)) go through whichever of the two the
 run has; for Python their code first imports `comb` (as `binomial`), `factorial` and `prod` from
-`math`, the built-ins Sage has. Lines M8, M11 and M16, whose code is Sage's, still need
-`compute.sage` (CX8 moves M8's guessing to Python).
+`math`, the built-ins Sage has. Lines M8 (its Sage columns), M11 and M16, whose code is Sage's, still need
+`compute.sage`. M8's guessing and growth (plan change CX8) is the other way round: its programs import sympy and mpmath,
+so they are written for `compute.python` alone and never sent to Sage, and a host without `compute.python` runs none of it
+([induction.md](induction.md#guessing-and-growth-through-computepython-plan-change-cx8)).
 
 ### Its contract and tests
 
 `capabilities/compute.python/contract.json` has 19 cases: exact arithmetic, the last line and what
 was printed, a statement, variables within a scope, a new scope that starts empty, a sympy Gröbner
-basis, a python-sat model, a clarabel SDP, an error message, the call's own time limit, the memory
+basis, a python-sat model, numpy's `eigh` and `lstsq`, an error message, the call's own time limit, the memory
 limit (run with `memoryMb` 256, the case's own `settings`, and an allocation of 400 MB that only the
 cap refuses), `import js`, `pyodide.ffi`, `_pyodide_core` and `pyodide._core` refused, no socket from
 JavaScript reached past the import guard, no network, no file outside the scratch directory, and
 files in it. They need the real Pyodide: `pnpm harness contract compute.python` on a host with
 `PYODIDE_DIR`, and `packages/registry/test/python.test.ts` runs them when `PYODIDE_DIR` is set and
-skips them otherwise. They have not run: the expectations of the sympy, python-sat and clarabel
-cases are written from those libraries' documentation, and whether Pyodide's clarabel has its
-semidefinite cone is what the SDP case checks.
+skips them otherwise. The Gröbner case compares the basis with each element divided by its leading
+coefficient, since a reduced basis is unique only up to scalars and sympy 1.14 gives it primitive over
+the integers (`2*y**2 - 1` for `y**2 - 1/2`). The numpy case checks what the sums of squares rest on:
+`eigh` and the eigenvalues clipped at 0, a least-norm and a least-squares solution by `lstsq`, its output
+rounded to integers so that it does not depend on how floats print.
 
 `pnpm test` runs the implementation against a stand-in for Pyodide
 (`packages/registry/test/fixtures/pyodide/pyodide.mjs`, a module with Pyodide's `loadPyodide` that
@@ -332,11 +345,11 @@ first-cases code run by a `python3` when the machine has one.
 
 ## Not done yet
 
-- `compute.python` has never run against the real Pyodide: its contract, its health on Linux, macOS
-  and Windows, and the time Pyodide and its packages take to load. To check there besides: that
-  loading a package (scipy, clarabel) still works with every module of Pyodide's refused and removed
-  from `sys.modules` (a late import of Pyodide's that the guard does not recognise as Pyodide's would
-  be refused), that Pyodide reads the orphan watch's interrupt buffer (`setInterruptBuffer`), and
+- `compute.python` has run against the real Pyodide on Linux only: its health, and its contract
+  before the Gröbner and numpy cases took their present form (the two cases as they are now have not
+  run there). Not checked on macOS or Windows. Loading sympy and python-sat works with every module of
+  Pyodide's refused. Still to check: that Pyodide reads the orphan watch's interrupt buffer
+  (`setInterruptBuffer`), and
   whether the process runs with `--disallow-code-generation-from-strings`, which would close the
   `Function("...")` route the seal now only narrows. CI runs only the fast checks
   (`.github/workflows/check.yml`); the plan's acceptance asks for health and contract on the three

@@ -150,7 +150,7 @@ describe("frozen links in a long proof", () => {
 });
 
 describe("Workbench.lock", () => {
-  async function workbench() {
+  async function workbench(lockedView?: { showAll: number; show: number }) {
     const dir = tempDir();
     const journal = Journal.open(dir, "run_test");
     const blobs = new BlobStore(join(dir, "blobs"));
@@ -160,7 +160,7 @@ describe("Workbench.lock", () => {
     const reference = await new ProofValidator(new RegistryLeanChecker(registry), { policy: SKETCH_POLICY }).reference(sketch, source);
     const statement = "(n : ℕ) : n + 0 = n";
     journal.emit("claim.created", { claimId: "clm_a", statementId: `st9:${statement}`, statement, origin: "test", status: "open" }, "test");
-    return new Workbench({ journal, registry, problem: { source, sketch }, claimId: "clm_a", reference, blobs });
+    return new Workbench({ journal, registry, problem: { source, sketch }, claimId: "clm_a", reference, blobs, ...(lockedView !== undefined ? { lockedView } : {}) });
   }
 
   it("refuses a text with a hole and a text the validator's screen refuses, before Lean sees it", async () => {
@@ -170,5 +170,43 @@ describe("Workbench.lock", () => {
     assert.equal(await made.lock("lemma not_aux (n : ℕ) : n = n := by\n  rfl", { actor: "test" }), false);
     assert.equal(made.sketch.locked, undefined, "nothing is locked");
     assert.equal(made.takeFrozen().length, 0);
+  });
+
+  /** `count` locked lemmas: the fillers `n * k = k * n`, and one, `aux_near`, whose statement is close to the theorem's (`n + 0 = n`). */
+  const links = (count: number) => [
+    "def aux_twice (n : ℕ) : ℕ := n + n",
+    ...Array.from({ length: count - 1 }, (_, k) => `lemma aux_l${k + 1} (n : ℕ) : n * ${k + 1} = ${k + 1} * n := by\n  ring`),
+    "lemma aux_near (n : ℕ) : n + 0 + 0 = n := by\n  simp",
+  ].join("\n\n");
+  const proved = (text: string) => text.split("\n").filter((l) => l.endsWith("-- proved by Lean, the proof is not shown"));
+
+  it("past showAll frozen links the view shows the show closest to the goal and how many are hidden, and grows no further (VL5b)", async () => {
+    const sizes: number[] = [];
+    for (const count of [60, 120]) {
+      const made = await workbench({ showAll: 40, show: 20 });
+      assert.equal(await made.lock(links(count), { actor: "test" }), true);
+      const view = made.render({ aux: "", proof: "sorry" }, true);
+      assert.equal(proved(view).length, 20, `${count} links: 20 statements`);
+      assert.match(view, new RegExp(`-- ${count - 20} more lemma\\(s\\) proved by Lean are locked here and not shown \\(the 20 shown are those closest to the goal\\); library_search, where the run has it, finds them, marked "proved in this problem"`));
+      assert.match(view, /lemma aux_near \(n : ℕ\) : n \+ 0 \+ 0 = n -- proved by Lean/, "the link closest to the goal is shown");
+      assert.match(view, /def aux_twice \(n : ℕ\) : ℕ := n \+ n/, "a definition is always shown");
+      // Lean still checks the whole file, every link included.
+      assert.equal(made.render({ aux: "", proof: "sorry" }).split("\n").filter((l) => /^lemma aux_l\d+ /.test(l)).length, count - 1);
+      sizes.push(view.replace(/-- \d+ more/, "-- N more").length);
+    }
+    assert.ok(Math.abs((sizes[0] ?? 0) - (sizes[1] ?? 0)) < 40, `the view is ${sizes.join(" then ")} characters`);
+  });
+
+  it("at or below showAll, and without the bound, the view is what it was (VL5b)", async () => {
+    const bounded = await workbench({ showAll: 40, show: 20 });
+    const plain = await workbench();
+    for (const made of [bounded, plain]) assert.equal(await made.lock(links(40), { actor: "test" }), true);
+    const view = bounded.render({ aux: "", proof: "sorry" }, true);
+    assert.equal(view, plain.render({ aux: "", proof: "sorry" }, true));
+    assert.equal(proved(view).length, 40);
+    assert.doesNotMatch(view, /more lemma\(s\) proved by Lean/);
+    const many = await workbench();
+    assert.equal(await many.lock(links(60), { actor: "test" }), true);
+    assert.equal(proved(many.render({ aux: "", proof: "sorry" }, true)).length, 60, "without the bound every link is shown");
   });
 });

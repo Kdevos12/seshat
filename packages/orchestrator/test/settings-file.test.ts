@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
-import { DEFAULT_CONFIG, mergeSettings, parseSettings, readSettingsFile, RunSetupError, settingsFileKeys, solveSettings, type RunConfig } from "../src/index.ts";
+import { DEFAULT_CONFIG, mergeSettings, parseSettings, readSettingsFile, RunSetupError, settingsFileKeys, solveSettings, type RunConfig, withAgentKeys } from "../src/index.ts";
 import { check, say, demoBench, demoResume, demoRun, killedAt, ofType, tempDir } from "./m0-helpers.ts";
 import { nth } from "./resume-helpers.ts";
 
@@ -87,6 +87,15 @@ describe("a settings file in solve", () => {
     assert.deepEqual(s.overruled, ["consolidation", "lines"]);
     assert.deepEqual(s.fromFile, ["triage", "budgetShare", "thinkingLevel"]);
     assert.deepEqual(solveSettings({}, file).lines, ["M1"]);
+  });
+
+  it("reads the ${env:NAME} of externalAgent from the environment, hides the values, and leaves a file without it as it was (plan change EA6)", () => {
+    const values = { triage: true };
+    assert.equal(withAgentKeys(values, {}, "t"), values, "no externalAgent: the values as read");
+    const agent = { agent: "claude-code" as const, unsandboxed: true, command: "agent --key ${env:K1}", env: { A: "${env:K2}", B: "${env:K1}" }, secrets: ["given by the file"] };
+    assert.deepEqual(withAgentKeys({ externalAgent: agent }, { K1: "one", K2: "two" }, "t").externalAgent, { agent: "claude-code", unsandboxed: true, command: "agent --key one", env: { A: "two", B: "one" }, secrets: ["one", "two"] });
+    assert.deepEqual(withAgentKeys({ externalAgent: { agent: "codex", unsandboxed: true } }, {}, "t").externalAgent, { agent: "codex", unsandboxed: true }, "no reference: no secrets");
+    assert.throws(() => withAgentKeys({ externalAgent: agent }, { K1: "one" }, "--settings f"), (e: unknown) => e instanceof RunSetupError && /--settings f: externalAgent: the variable K2.*is not set/.test(e.message));
   });
 });
 

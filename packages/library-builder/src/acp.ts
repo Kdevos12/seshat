@@ -58,6 +58,8 @@ export interface AcpRecord {
   cancelled?: "timeout" | "abort" | "budget";
   /** Lines of the agent's standard output that were not JSON-RPC messages. */
   ignoredLines: number;
+  /** The prompts sent in the session, when the run had follow-ups (`AcpRunnerConfig.followUp`); absent: one. */
+  prompts?: number;
 }
 
 export interface AcpRunnerConfig {
@@ -66,6 +68,11 @@ export interface AcpRunnerConfig {
   budgetUsd?: number;
   /** The longest line the agent may write, in bytes; a longer one ends the run. Default 4 MiB. */
   maxLineBytes?: number;
+  /**
+   * Called when a turn ends with an answer (plan change EA3, the job `hole`): a text is sent as the next `session/prompt` of the same session, and
+   * undefined ends the run. `turn` counts the prompts sent, from 1. Absent: one prompt, as for a build.
+   */
+  followUp?: (turn: number) => Promise<string | undefined>;
 }
 
 /** The tool kinds denied when the settings name none: the network is the sandbox's to give, and the CLI transport's print mode denies a fetch too. */
@@ -336,6 +343,8 @@ export function acpAgentRunner(config: AcpRunnerConfig = {}): AgentRunner {
     const keep = (text: string) => {
       tail = (tail + text).slice(-TAIL);
     };
+    // The agent's text in the current turn: the last turn's is the run's `lastMessage`.
+    let turnText = "";
     let sessionId: string | undefined;
     let cancelling = false;
     let agent: Launched | undefined;
@@ -376,7 +385,10 @@ export function acpAgentRunner(config: AcpRunnerConfig = {}): AgentRunner {
       onNotification: (method, params) => {
         if (method !== METHODS.update) return;
         const update = readUpdate(params);
-        if (update.kind === "text") keep(update.text);
+        if (update.kind === "text") {
+          keep(update.text);
+          turnText = (turnText + update.text).slice(-TAIL);
+        }
         else if (update.kind === "usage") {
           const usage: AcpUsage = { ...(record.usage ?? { reports: 0 }) };
           usage.reports += 1;
@@ -394,7 +406,7 @@ export function acpAgentRunner(config: AcpRunnerConfig = {}): AgentRunner {
       a.kill();
       if (note !== undefined) keep(`\nacp: ${note}`);
       if (sessionId !== undefined) record.sessionId = sessionId;
-      return { code, timedOut: flags.timedOut === true, aborted: flags.aborted === true, output: tail, ms: Math.round(performance.now() - started), acp: record };
+      return { code, timedOut: flags.timedOut === true, aborted: flags.aborted === true, output: tail, ms: Math.round(performance.now() - started), acp: record, ...(config.followUp !== undefined && turnText.trim() !== "" ? { lastMessage: turnText } : {}) };
     };
     const stopped = (o: Outcome, step: string): AgentRun | undefined => {
       if ("value" in o) return undefined;
@@ -416,8 +428,19 @@ export function acpAgentRunner(config: AcpRunnerConfig = {}): AgentRunner {
     sessionId = readSessionId((created as { value: unknown }).value);
     if (sessionId === undefined) return end(null, {}, `${METHODS.newSession} answered no sessionId`);
 
-    const turn = a.answer(METHODS.prompt, promptParams(sessionId, stdin));
-    const first: Outcome = await Promise.race([turn, a.stopped]);
+    let turns = 1;
+    let turn = a.answer(METHODS.prompt, promptParams(sessionId, stdin));
+    let first: Outcome = await Promise.race([turn, a.stopped]);
+    // A turn that ended with an answer may be followed by another prompt in the same session (the job `hole`, EA3): the run ends at the first undefined.
+    while (config.followUp !== undefined && "value" in first && !cancelling) {
+      const next = await Promise.race([config.followUp(turns), a.stopped]);
+      if (typeof next !== "string") break;
+      turns += 1;
+      record.prompts = turns;
+      turnText = "";
+      turn = a.answer(METHODS.prompt, promptParams(sessionId, next));
+      first = await Promise.race([turn, a.stopped]);
+    }
     if ("stop" in first && (first.stop === "timeout" || first.stop === "abort")) {
       cancel(first.stop);
       // The agent has the grace period to answer the cancelled turn; then its process group is killed whatever it does.

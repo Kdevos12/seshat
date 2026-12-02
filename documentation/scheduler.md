@@ -100,6 +100,10 @@ A split sketch gives:
 Task 37. The option `blueprints` (off by default; `--line-option M12.blueprints=true`) reads a sketch as a **blueprint**: a sketch whose holes may
 depend on each other. Without it nothing in this section applies, a `-- uses:` line is a comment, and M12 reads a sketch as described above.
 
+A blueprint comes from an outer session's sketch, a planner (refinement rounds, the draft from the informal proof), the repair pass, or a person: a
+Lean file given with `--sketch FILE.lean` is read before the first outer session and registered as the problem's first blueprint, with no model call
+(`human: true`; plan change VL6, [human.md](human.md#a-persons-lean-sketch-plan-change-vl6)).
+
 A hole declares what it may use with a comment line **directly above it** (no blank line between them):
 
 ```lean
@@ -184,6 +188,20 @@ Before a hole's first paid session, once (an `m12_preflight` evidence node, so a
    needs no dependency as hypothesis: the hole's statement stands alone (a statement may not name a hole), so its proof is a proof of the claim itself, which is stronger than a proof from the dependencies;
 3. `plausible` through Task 36's `plausibleTest` (recorded as a `hygiene` node of the claim). A counterexample is a `suspect_false` node (source `plausible`) and stops nothing;
 4. a short attempt of the battery on the hole's **negation** (no model call). A proof of the negation goes through `validate` with the negation flag; if it passes, the verdict is `statement_wrong` with a Lean-checked negation and the hole gets no session.
+
+**Computational certificates, kernel only (plan change VL9).** With M12's option `kernelDecide` (default false; `longProof` and a person's Lean sketch
+set it; the request's `HolePreflightRequest.kernelDecide`), the battery of step 2 also has `decide +kernel` (M10's tactic `decide_kernel`): the kernel reduces the `Decidable` instance, and no compiled
+code is trusted. A hole that is a **chunk of a range**, `∀ n : ℕ, a ≤ n → n < b → P n` with numeral bounds (`isRangeChunk` in `@seshat/induction`),
+gets `decide +kernel` first and alone, with the step's budget, before the other tactics. A chunk it closes goes through `validate` like any battery
+proof, is `computed` with the verdict `proved`, and never gets a session or a model call; a chunk it does not close goes on through the pre-flight
+and is an ordinary hole. A finite claim over a range is split into such chunks by `splitRange` (M16's module, `m16.ts`: `∀ n : ℕ, n < b → P n`,
+`∀ n : ℕ, a ≤ n → n < b → P n` or `∀ n < b, P n` into `k` chunk lemmas and the target proved from them by cases and `omega`), whose text is a
+person's Lean sketch ([human.md](human.md#a-persons-lean-sketch-plan-change-vl6)); line M16 does not call it by itself yet. `native_decide`,
+`decide +native`, `bv_decide` and `Lean.ofReduceBool` stay refused by the validator's screen ([validator.md](validator.md)), and a native proof never
+reaches `computed`. **Pending a real Lean:** that `decide +kernel` exists under that name on Lean 4.27.0, adds no axiom beyond the standard three
+(`validate` would refuse it if it did) and decides chunks of a useful size within the battery's time; until that check the tactic is offered only
+where `kernelDecide` or M10's `packages` asks for it. Tested with the simulated Lean (`sketch.test.ts`: ten chunks closed with no model call, a chunk
+it does not close left an ordinary hole, nothing tried with the option off).
 
 M11's small models are **not** asked: the line cannot reach M11's check through a service without a new dependency, and this is a marked extension point (`holePreflight` is where it would go). Not run against a real Lean: the
 tactics' behaviour on real holes.
@@ -278,7 +296,7 @@ The result is an ordinary sketch in signature form that `readSketch` reads as a 
 
 **Several drafts (DP3).** `longProof.drafts` (M12's option `drafts`, default 1; the arm planned for the long-proof experiment, LP6, sets 3) asks for that many planner calls, each asked of the budget gate as a refinement round is, and its prompt says which draft it is (`draft k of N, written independently of the others`: two calls with one prompt are one call, `LlmRequest.reuse`). Each draft goes through steps 2 to 4 above, which cost no model call, and the one **left with the fewest holes after the lift** is the draft; a healthy draft is preferred to one that is not, ties go to the fewer steps (`haveSteps` of the written proof), then to the earlier draft. The others are recorded as Lean said (`healthy` is what the check found) with `discarded: true`, written first so that the kept draft is the last `m12_sketch`, and **never registered**: no claim, edge, task or session, and nothing that reads the sketches sees them: M12's own reader leaves out a record with `discarded` (so the refinement rounds never revise it), and the briefing, the ladder's measure and the diversity archive read registered records only. The audit's last sketch is the kept draft, which is written last; the planner calls of the others are counted as planner calls. A gate that skips a call, a call that fails and a problem that ends stop at the drafts made, which are ranked; an answer that is no proof is a draft that does not count. `drafts: 1` is the draft above.
 
-**Frozen links (LP3, DP5).** With `longProof` (its key `freeze`, default true; M12's option `freeze`, blueprints only), a hole that is `proved`, or an `aux_` lemma of an outer file that a check accepted with no error and no `sorry` (the longest run of complete named commands from the start of the AUX region, up to its last `aux_` lemma), moves into a **locked prefix** of the problem's file: `ProblemContext.lock` asks the workbench to keep it after the file's own prefix and before the AUX region. Lean checks the whole file, prefix included, at every check (the file is first checked once with the lemmas locked and a `sorry` proof, which is no validation and sets no status; a text with a hole, one the validator's structural screen refuses, or one Lean refuses stays in AUX and is not tried again), and the certifier replays it whole, so no trust rule changes. What the models read shows the prefix by statement only (`lemma name type -- proved by Lean, the proof is not shown`; `lockedStatements`): an outer session's file and briefing, and the context of a hole's header (`holePrompt`), so a session's prompt follows the number of statements, not the length of their proofs, and the 2,500-character cut of `HOLE_HEADER_CHARS` no longer drops proved dependencies. Positions in Lean's messages are those of the full file. A command in AUX that restates a locked lemma (same name, same statement) is left out of the file (`withoutLocked`); one with another statement is Lean's duplicate-name error; an edit to the prefix in a submitted file is `editsOutsideRegions` (the file as the model reads it is accepted as the sketch). The record is the existing `accepted_lemmas` node of the session that ends: its optional `lemmas` (`[{name, statementId, proofHash}]`, `proofHash` the blob of the lemma's Lean text) holds the lemmas locked since the session before, with the `problemId` of the file that holds them (two problems with one statement share a claim). A resumed run locks them again from its own problem's nodes, in order, screened and checked once like any lock: a lemma whose blob is gone ends the run there, and if Lean does not accept the file with them they are all dropped (the log says so). Lemmas locked after the last session ended (the scheduler's closing steps) go in a node at `afterProblem`. One node per session, as before; M3 under `longProof` reads its candidates from these `lemmas`, those of a failed attempt included, and judges them at `afterProblem` ([library.md](library.md)); without `longProof` the node is what it was (`names` and `attemptId`), and a session that checked nothing keeps the names of the node before it.
+**Frozen links (LP3, DP5).** With `longProof` (its key `freeze`, default true; M12's option `freeze`, blueprints only), a hole that is `proved`, or an `aux_` lemma of an outer file that a check accepted with no error and no `sorry` (the longest run of complete named commands from the start of the AUX region, up to its last `aux_` lemma), moves into a **locked prefix** of the problem's file: `ProblemContext.lock` asks the workbench to keep it after the file's own prefix and before the AUX region. Lean checks the whole file, prefix included, at every check (the file is first checked once with the lemmas locked and a `sorry` proof, which is no validation and sets no status; a text with a hole, one the validator's structural screen refuses, or one Lean refuses stays in AUX and is not tried again), and the certifier replays it whole, so no trust rule changes. What the models read shows the prefix by statement only (`lemma name type -- proved by Lean, the proof is not shown`; `lockedStatements`): an outer session's file and briefing, and the context of a hole's header (`holePrompt`), so a session's prompt follows the number of statements, not the length of their proofs, and the 2,500-character cut of `HOLE_HEADER_CHARS` no longer drops proved dependencies. **Past `freeze.showAll` frozen links the view is bounded (VL5b).** Under `longProof` (`freeze` true, or an object `{ showAll?, show? }`, defaults 40 and 20, `lockedViewOf`) the problem's workbench (`WorkbenchOptions.lockedView`) renders an outer session's file with at most `show` locked lemmas once there are more than `showAll`: the ones whose statements are closest to the goal, ranked by M3's BM25 (`Bm25Index` of `@seshat/library`) over the locked lemmas' names and statements with the theorem's statement and the current regions as the query, the ones that share no term with it after, the most recently locked first (`rankLocked`); definitions and other commands are always shown, in file order, and one line says how many lemmas are hidden and that `library_search` finds them, marked "proved in this problem" (`hiddenLockedNote`, `LockedBound` in `sketch.ts`). So the prompt holds `show` statements and a count, whatever the number of links. Lean still checks the whole file and the certifier still replays it; the bound changes only what the model reads. At or below `showAll`, and without `longProof`, the view is what it was. A whole file submitted from a bounded view (a tool sends the regions, so only a file pasted whole) differs outside the regions from the full view and counts as edited outside them, its edits discarded as for any such file. Positions in Lean's messages are those of the full file. A command in AUX that restates a locked lemma (same name, same statement) is left out of the file (`withoutLocked`); one with another statement is Lean's duplicate-name error; an edit to the prefix in a submitted file is `editsOutsideRegions` (the file as the model reads it is accepted as the sketch). The record is the existing `accepted_lemmas` node of the session that ends: its optional `lemmas` (`[{name, statementId, proofHash}]`, `proofHash` the blob of the lemma's Lean text) holds the lemmas locked since the session before, with the `problemId` of the file that holds them (two problems with one statement share a claim). A resumed run locks them again from its own problem's nodes, in order, screened and checked once like any lock: a lemma whose blob is gone ends the run there, and if Lean does not accept the file with them they are all dropped (the log says so). Lemmas locked after the last session ended (the scheduler's closing steps) go in a node at `afterProblem`. One node per session, as before; M3 under `longProof` reads its candidates from these `lemmas`, those of a failed attempt included, and judges them at `afterProblem` ([library.md](library.md)); without `longProof` the node is what it was (`names` and `attemptId`), and a session that checked nothing keeps the names of the node before it.
 
 It is made once: a problem that has a sketch record is left alone, so a resumed run reads the record (a planner call cut before its record is returned at no charge). A gate that skips the call, a call that fails and an answer that is no proof make no record, and the prover writes the first blueprint as it always did. A hole stays `open` until Lean proves it.
 
@@ -290,9 +308,120 @@ Plan Task 73, Rulings 44 and 46. With `longProof` (its key `depth`, default 1, a
 
 - **Depth** is the nesting of the `decomposes_into` edges that registered the blueprints a hole belongs to, from the problem's claim (`nestingOf`: 1 for a hole of the problem's blueprint, 2 for a hole of its redraft; the edges of `-- uses:` between siblings do not count). A hole is redrafted only when its nesting is at most `redraftDepth`, so depth 1 redrafts the problem's holes and never a hole of a redraft; VL10's campaign preset sets 3.
 - **Which holes.** Those of the problem's current blueprint (the latest healthy, registered one) and of their redrafts, nested; a hole is due when it is open, not found false, its file compiles, its work is not done on stubs, no task of it can still run, and it has no redraft record yet (one try per hole, whatever came of it). A redraft the gate skips stops the redrafts of that step, and neither it nor a redraft that came to no record (a failed call, answers that are no proof) is asked again by the process.
+- **Models by depth** (plan change MM1). The redraft's `planner` call is made at the hole's nesting as its DP7 depth (`LlmRequest.depth`: 1 for a hole of the problem's blueprint), and the sessions on a redraft's holes at their nesting less one (`HoleSessionRequest.depth`: 1 for a hole of a hole's redraft); the problem's own drafts, rounds and holes are depth 0. `roles.planner.deeper` and `roles.hole.deeper` give those calls a model and settings of their own ([models-setup.md](models-setup.md#roles-a-model-and-settings-for-each-place-a-model-is-called-ca15-ca23)); `model_call.finished` records `depth` when it is 1 or more, with the role unchanged.
 - **What it changes elsewhere.** A hole with a healthy redraft whose link lemma Lean checked (its `decomposes_into` edge from the hole is `lean_checked`, `redraftInto`) is worked until its redraft's holes have failed (`holesFailed` reads the redraft for it), so the refinement round (case b) waits for it; a redraft that Lean refuses, cannot lift, whose link lemma Lean did not accept (it could never derive the hole, and its holes get no tasks), or whose gate said no leaves the hole as it was, and the round revises the problem's blueprint as before. A refinement round never revises a redraft, the frozen links and the briefing of the outer prover read the problem's own blueprints only, the proof numbers count a redraft as one more way to the hole, and the diversity archive (M15) leaves redrafts out.
 
 Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole the model calls too hard is redrafted into two holes on its claim, which are proved, and the hole and then the target become `computed` through composed proofs that `validate` accepted; depth 0 and no `longProof` give the refinement round as before; depth 1 does not redraft a hole of a redraft and depth 2 does; a session stopped for the money gets no redraft; a redraft Lean refuses, and one whose link lemma Lean refuses, leave the hole to the round (case b); a gate that skips is asked once and no call is made. Without `longProof` (and in `v1` and `v2`) `redraftDepth` is 0 and nothing here runs.
+
+## Suspicion has a price (plan change VL4)
+
+Plan Task 74, Ruling 46. M12's option `suspectFirst` (default false; `longProof` sets it where M12 has `blueprints`, a value the person gave staying).
+A hole suspected false is one with a `suspect_false` node of the problem: the pre-flight's `plausible` found a counterexample, or a session said
+`statement_wrong` and Lean did not check a proof of the negation. The node stays evidence: nothing here sets a status, and a hole is false only when
+Lean accepted its negation through `validate`. With the option:
+
+- **The pre-flights come first.** In M12's `schedule` step, after the tasks are made and before the local redraft and the choice, every ready hole task
+  that has no `m12_preflight` record yet gets its pre-flight (`preflightReady`, in the order the tasks were made): the same battery, `plausible` and
+  negation battery it would get before its first session, with no model call, so a suspicion is known before a sibling's session is paid for. What it
+  settles (a hole proved, or false through `validate`) the task reads when it runs.
+- **The proof numbers price it low.** A ready suspect hole's disproof price is `SUSPECT_DISPROOF` (0.01) of its price, so `mostProving` tries it first
+  among the parts of its decomposition (the part that fails soonest), and the given-clause loop's weight rule takes it.
+- **Its local redraft comes first.** A suspect hole is due its local redraft (DP7) whatever its verdicts, as long as it is open, not false, compiles,
+  has no work done on stubs, has no task running (a task that has not started does not hold it back), sits at most `redraftDepth` deep and has no
+  redraft record; the suspect holes due one are redrafted before the others. A hole task that finds its hole suspect (at its pre-flight, or after a
+  session's `statement_wrong`) while that redraft is still to be tried ends there, failed, with no further paid session, and the next step redrafts
+  it. Once the redraft was tried (a record, a gate that skipped it, or a call that came to nothing), the hole's tasks work as any hole's.
+- **What it does not change.** A suspect hole past DP7's limit (nesting above `redraftDepth`, or depth 0) gets no redraft and its sessions go on, priced
+  low; the external coding agent (EA3) still skips every suspect hole. Without `suspectFirst` (and so without `longProof`, in `v1` and `v2`) the order
+  of the work is what it was: the pre-flight runs when a hole's task starts, and only a `too_hard` hole is redrafted.
+
+Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: of two sibling holes, the one `plausible`
+suspects is redrafted before the older sibling's session, both pre-flights coming before any session; without the option, and without `longProof`,
+the older sibling's session comes first and the pre-flight of the suspect hole when its task starts; a session's unproved `statement_wrong` ends the
+hole's task, and its redraft comes before a second paid session. `external-agent.test.ts` checks that a suspect hole is still not handed over.
+
+## A local theory: the draft's definitions (plan change VL5a)
+
+Plan Task 74, Ruling 46. M12's option `localDefs` (default false; `longProof` sets it where M12 has `blueprints`, a value the person gave staying).
+The draft from the informal proof, and a hole's local redraft (DP7), may declare **definitions** before their `have` steps:
+
+- **The prompt.** `draftPrompt` with `defs` (version `draft-2`; `draft-1` without the option, unchanged) tells the planner of a DEFS region
+  (`DEFS_FORMAT`): `def` and `abbrev` named `aux_...`, each complete, and lemmas about them, each proved or left to `sorry`; nothing else. The answer is
+  JSON `{defs, proof}`; `defs` is asked for, never required (the schema has it only with the option), and an empty one is a draft without definitions.
+- **The screen, before Lean.** `defsProblems` in `lift.ts` refuses the whole region, and the draft is recorded not healthy with the reason and no Lean
+  check, for anything the validator's structural screen of an AUX region refuses (`structuralCheck` with `SKETCH_POLICY`: only `def`, `abbrev`,
+  `theorem`, `lemma`, names starting `aux_`, attributes `simp`, `reducible`, `irreducible`; no `axiom`, `opaque`, `instance`, `class`, `structure`,
+  `attribute`, `notation`, `macro`, `syntax`, `implemented_by`, `extern`, `native_decide`, `unsafe`, `partial`, string literal, `#` command), for a
+  `def` or `abbrev` whose text holds `sorry` or `admit` (an unknown constant, about which anything can be stated), and for a declared name that the
+  signed target statement names. The signed statement is outside the regions and is compared by its elaborated type at every validation and by the
+  certifier, so a definition cannot change it; the screen keeps a definition from even shadowing one of its names. `structure` is not an AUX command
+  of the validator, and widening the validator is left to a reviewed change.
+- **The lift.** The region is the head of the AUX region (`liftHaves` keeps the AUX it is given first). The extracted step lemmas follow it; a step
+  whose statement names a definition that a DEFS lemma left to `sorry` also names gets `-- uses: <that lemma>` above its `-- step k:` line. Read as a
+  blueprint, a DEFS lemma left to `sorry` is a hole like a step (open until Lean proves it), and the definitions and proved lemmas are the blueprint's
+  context (`others`), which `contextFor` (task 51) puts in the header of each hole that names them, transitively.
+- **The link lemma and the composition.** With the option, the decomposition's link lemma is stated under the problem's header with the context of
+  all its holes (its proof's AUX leaves those commands out), and `propagate` composes with `contextHeaders` ([graph.md](graph.md)): the definitions
+  go at the head of the composed AUX, and a command that restates a locked one is left out of the file (`withoutLocked`).
+- **Frozen once checked (LP3).** With `freeze`, before each outer session the definitions and proved lemmas of the problem's own kept draft (healthy,
+  registered: Lean checked it) are locked into the problem's file (`freezeDefs`, through `ProblemContext.lock`, screened and checked like any frozen
+  link), ahead of the proved holes that name them, and recorded in the session's `accepted_lemmas` node. A redraft's definitions stay in its hole's
+  header.
+
+Nothing here sets a status: a definition is text in a file Lean checks, a hole stated with one is `open` until `validate` accepts its proof, and the
+target is proved only by a validation of the signed statement and the certifier's replay. Without `localDefs` (and so without `longProof`, in `v1` and
+`v2`) the prompt, the schema, the lift, the link lemma and the composition are what they were.
+
+Not run against a real Lean or model. `lift.test.ts` checks the region's place, the `-- uses:` lines and the context of each hole, and twenty
+regions the screen refuses (an axiom, an opaque constant, a structure, an instance by command or attribute, `implemented_by`, `extern`,
+`native_decide`, notations, a macro, an `attribute` command, a name without `aux_`, a definition in `sorry` or with `decreasing_by sorry`, `unsafe`,
+`partial`, `#eval`, and a name of the signed statement). `long-proof.test.ts` runs a draft with a `def` through the simulated Lean, which refuses a
+file that names the definition without it: the holes that name it carry it, every file Lean saw that names it has it, it is locked into the file,
+the holes proved in their sessions compose into the target through `validate`; a refused region gets no Lean check; without the option the prompt
+is `draft-1`. `compose.test.ts` checks the composition with context headers.
+
+## An external coding agent at the maximum depth (plan change EA3)
+
+Plan Task 82, Ruling 48. Off by default, in no defaults set and no arm. With `RunConfig.externalAgent` (the agent's settings as in
+`config/library-builder.json`, with the caps below; it needs `longProof` and M12's `blueprints`, and is refused at setup otherwise), the
+orchestrator gives M12 `ProblemContext.externalHole`, and a hole whose sessions are spent is **handed to that coding agent** once,
+before its task fails and it counts as failed for a refinement round, when all of these hold:
+
+- its last verdict is `too_hard` for a reason other than `budget`;
+- the claim has no `suspect_false` node of this problem (a hole suspected false goes to a redraft or a round, not to the agent);
+- it sits **past DP7's limit**: its nesting (`nestingOf`) is above `redraftDepth`, so it can have no local redraft of its own (with
+  `longProof.depth` 1, a hole of a hole's redraft; with depth 0, every hole). A hole that may still be redrafted is not handed over;
+- the claim has had no external session yet, and the problem has had fewer than `maxHoles` (default 1), both read from the
+  `m12_session` records, so a resumed run counts the same;
+- the problem's remaining allowance covers `budgetUsd` (absent: anything left; it is then the agent's dollar cap).
+
+The agent works through the `coding-agent` builder's job `hole` ([library-builder.md](library-builder.md#the-job-hole)): one file,
+the claim's own small file as its workbench renders it (the header, the frozen context, the given lemmas with `sorry`, the lemma with
+the proof `sorry` between the markers), with notes above the AUX region: the informal step as a quoted comment and the first lines of
+the last errors of its sessions, marked as unchecked data. The job's gate refuses any change outside the proof and runs the validator's
+token screen; then the proof is checked on the claim's workbench as a hole session's `lean_check` would be (without scratch commands),
+and M12 reads the result as any session's: a check the workbench accepts makes the claim `computed` through `validate`, a proof done
+on stubs goes to its link lemma. Over ACP a refused proof goes back once per round with Lean's first error (`rounds`, default 2). The
+session is an `m12_session` with `external` (`agent`, `transport`, `rounds`, `usage`, `unmetered`, `reason`); with no accepted proof
+its verdict is `too_hard` (`model_said`), and the agent's last message, when `screenProse` lets it through (one line, no code), is its
+`argument`, which the next refinement round's planner reads as the hole's last argument. The agent's word changes nothing.
+
+Cost: the agent's reported cost is charged to the problem's ledger (a child of kind `hole`) and journaled as a `model_call.finished`
+of `line:M12` at the site `scheduler.external` (model `external/<agent>`, no tokens). An agent that reports no cost needs
+`allowUnmetered: true` at setup; its jobs are charged $0, marked `unmetered` and counted in the report. `timeoutSec` (default 900)
+bounds one hole. `harness solve --external-agent NAME [--external-agent-config FILE]` sets it; a resumed run does not hand holes over
+(the agent's settings, which may hold keys, are not journaled: `run.started` records the agent, the transport, the caps and the
+variables' names). The values of `env`, and every value the config file's `${env:NAME}` expanded to (`externalAgent.secrets`), are
+hidden in the agent's recorded output, reason and last message. The key `externalAgent` of a settings file (`--settings FILE`, which the
+interface's settings panel writes, plan change EA6) is read the same way: its `${env:NAME}` are expanded when the file is read, and their
+values go to `externalAgent.secrets`.
+
+Not run against a real agent, Lean or model. `external-agent.test.ts` runs it with a fake agent script, the simulated Lean and the faux
+model: a hole of a redraft that ended too hard is handed over and its proof makes the same claim `computed` through the workbench; a
+proof that also edits another declaration is refused before any check; over ACP a refused proof goes back once with Lean's error and is
+accepted at round 2; no hole above the limit, none the budget stopped and none suspected false is handed over; `maxHoles` holds; the
+agent's last message is the argument; an unmetered agent without `allowUnmetered`, and the setting without `longProof`, are refused at
+setup; and with the setting present but nothing handed over the requests and the journal are those of a run without it.
 
 ## Options of M12
 
@@ -317,9 +446,12 @@ Not run against a real Lean or model. `long-proof.test.ts` runs it with the simu
 | `freeze` | false | frozen links: proved holes and accepted `aux_` lemmas move into a locked prefix shown by statement only (blueprints only; LP3, DP5; `longProof.freeze` sets it) |
 | `fromInformal` | false | the first blueprint is a `have` sketch drafted from the accepted informal proof and lifted by Lean (blueprints only; LP2, DP1; `longProof` sets it) |
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
+| `suspectFirst` | false | a hole with a `suspect_false` node is priced low to disprove, the ready holes' pre-flights run before the choice, and a suspect hole gets its local redraft before any further paid session (blueprints only; VL4; `longProof` sets it) |
+| `kernelDecide` | false | the pre-flight's battery may use `decide +kernel`, first and alone on a chunk of a range (VL9; `longProof` and a Lean sketch set it) |
+| `localDefs` | false | the draft (and a hole's redraft) may declare definitions in a DEFS region, screened before Lean; each hole naming one carries it; with `freeze` the draft's are locked once checked (`fromInformal` or `redraftDepth`; VL5a; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 
-What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`),
+What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`; for a person's Lean sketch `human`, `by` and `file`, VL6), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),
 `m12_subsumption`, `m12_preflight`, `m12_refine_stop` (a planner call that failed), `hole_verdict`, `suspect_false`. All are facts, none a status, none learned.
 
 ## Inner provers and tasks (PC4 item 1)

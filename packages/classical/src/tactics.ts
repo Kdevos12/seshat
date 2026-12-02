@@ -15,7 +15,12 @@ export interface TacticSpec {
   /** Seconds one try may take. */
   timeoutSec: number;
   /** The package or command the host's Lean must have; absent: Lean core or Mathlib. */
-  needs?: "canonical" | "hammer" | "polyrith" | "bv_decide";
+  needs?: "canonical" | "hammer" | "polyrith" | "decide_kernel";
+  /**
+   * False: the probe does not ask the host's Lean about it, and it is offered only where the host profile (`M10.packages`) or the run (M12's `kernelDecide`)
+   * says the host has it. For a tactic whose real-Lean check is pending, so that a run that does not ask for it is the run it was.
+   */
+  probe?: false;
   /** The tactic prints its proof as `Try this: ...`; that suggestion, not the search tactic, is what is submitted. */
   suggests?: boolean;
   /** The first-try cost class, cheapest first. */
@@ -34,7 +39,9 @@ export const TACTICS: readonly TacticSpec[] = [
   { name: "aesop", script: "aesop", kind: "search", timeoutSec: 20, cost: 2 },
   { name: "grind", script: "grind", kind: "search", timeoutSec: 20, cost: 2 },
   { name: "exact?", script: "exact?", kind: "library", timeoutSec: 30, suggests: true, cost: 2 },
-  { name: "bv_decide", script: "bv_decide", kind: "decision", timeoutSec: 20, needs: "bv_decide", cost: 2 },
+  // Kernel reduction of a `Decidable` instance (plan change VL9): no compiled code is trusted, unlike `native_decide` and `bv_decide`, which the validator
+  // refuses. That it exists under this name on Lean 4.27.0, adds no axiom and passes the token screen on a real Lean is pending: it is offered only when asked for.
+  { name: "decide_kernel", script: "decide +kernel", kind: "decision", timeoutSec: 30, needs: "decide_kernel", probe: false, cost: 2 },
   { name: "polyrith", script: "polyrith", kind: "decision", timeoutSec: 30, needs: "polyrith", suggests: true, cost: 3 },
   { name: "canonical", script: "canonical", kind: "search", timeoutSec: 30, needs: "canonical", cost: 3 },
   { name: "hammer", script: "hammer", kind: "hammer", timeoutSec: 60, needs: "hammer", suggests: true, cost: 3 },

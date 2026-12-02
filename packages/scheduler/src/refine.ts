@@ -104,6 +104,9 @@ export function plannerPrompt(input: PlannerInput): string {
 /** The version of the draft's prompt (LP2, DP1), in its first line like the planner's. */
 export const DRAFT_VERSION = "draft-1";
 
+/** The version of the draft's prompt that allows a DEFS region (VL5a, M12's `localDefs`). */
+export const DRAFT_DEFS_VERSION = "draft-2";
+
 /** What the draft from the informal proof is told, and nothing else. */
 export interface DraftInput {
   /** The target theorem's statement in signature form. */
@@ -112,6 +115,8 @@ export interface DraftInput {
   informal: { title: string; text: string };
   /** With several drafts (`longProof.drafts`): this one's number, from 1, and how many are asked. It makes each call a new one. */
   draft?: { k: number; of: number };
+  /** The draft may declare definitions in a DEFS region before its steps (VL5a, M12's `localDefs`): the prompt says how, and the answer has `defs`. Absent: the prompt is what it always was. */
+  defs?: boolean;
 }
 
 /** The shape of a `have` sketch, as the draft is told it. */
@@ -125,18 +130,28 @@ export const HAVE_SKETCH_FORMAT = [
   "- Write big operators as `∑ i ∈ s, f i` (not `in`).",
 ].join("\n");
 
+/** The DEFS region, as the draft is told it (VL5a): what the validator's screen of the region (`defsProblems`) lets through, said before it is enforced. */
+export const DEFS_FORMAT = [
+  "- If the steps need a notion that Mathlib does not have, declare it in the DEFS region, before the steps: `def` and `abbrev` with names starting `aux_` (`def aux_f (n : ℕ) : ℕ := ...`), each complete (never `sorry`), and lemmas about them (`@[simp] lemma aux_f_zero : aux_f 0 = 1 := by simp [aux_f]`), each proved or left to `sorry`; a lemma left to `sorry` is a hole, proved later like a step.",
+  "- The DEFS region holds nothing else: no `axiom`, `opaque`, `instance`, `class`, `structure`, `notation`, `macro`, `syntax`, `set_option` of its own, `native_decide`, string, or attribute other than `simp`, `reducible` and `irreducible`. The theorem's statement stays as it is and does not name a definition of the region.",
+  "- Leave the DEFS region empty when the proof needs no definition.",
+].join("\n");
+
 /**
  * The prompt of the draft (plan changes LP2, DP1): one model call in a fresh context that writes the theorem's proof as `have` steps from an accepted informal
  * proof, each step preceded by the informal step as a comment. The proof is shown as unchecked data; the harness checks the sketch with Lean, lifts the steps into
  * holes (`liftHaves`) and checks again, and a hole stays `open` until Lean proves it.
  */
 export function draftPrompt(input: DraftInput): string {
+  const defs = input.defs === true;
+  // With a DEFS region the steps are still lifted by themselves: the one line on the AUX region says where the definitions go instead.
+  const format = defs ? HAVE_SKETCH_FORMAT.replace("Write no `aux_` lemma, no `-- uses:` line and no AUX region:", "Write no `aux_` lemma for a step, no `-- uses:` line and no AUX region (definitions go in the DEFS region):") : HAVE_SKETCH_FORMAT;
   return [
-    `Draft prompt ${DRAFT_VERSION}${input.draft !== undefined && input.draft.of > 1 ? ` (draft ${input.draft.k} of ${input.draft.of}, written independently of the others)` : ""}. You write the skeleton of a proof of one theorem in Lean 4 from an informal proof: its steps stated, each one still to be proved. You have no earlier conversation: everything you need is below.`,
+    `Draft prompt ${defs ? DRAFT_DEFS_VERSION : DRAFT_VERSION}${input.draft !== undefined && input.draft.of > 1 ? ` (draft ${input.draft.k} of ${input.draft.of}, written independently of the others)` : ""}. You write the skeleton of a proof of one theorem in Lean 4 from an informal proof: its steps stated, each one still to be proved. You have no earlier conversation: everything you need is below.`,
     `The theorem to prove:\ntheorem target ${input.target.trim()}`,
     `${input.informal.title}. Lean decides what is true; if a step is wrong, state in its \`have\` what you believe is true instead.\n${input.informal.text}`,
-    `The format of the skeleton:\n${HAVE_SKETCH_FORMAT}`,
-    'Answer with JSON: {"proof": the PROOF region}.',
+    `The format of the skeleton:\n${format}`,
+    ...(defs ? [`The DEFS region:\n${DEFS_FORMAT}`, 'Answer with JSON: {"defs": the DEFS region (empty when there is none), "proof": the PROOF region}.'] : ['Answer with JSON: {"proof": the PROOF region}.']),
   ].join("\n\n");
 }
 

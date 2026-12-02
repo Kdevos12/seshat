@@ -1,4 +1,4 @@
-import { maskCommentsAndStrings, prepareSketch, readDeclarationHead, splitCommands, statementIdV0, type Submission } from "@seshat/core";
+import { maskCommentsAndStrings, prepareSketch, readDeclarationHead, SKETCH_POLICY, splitCommands, statementIdV0, structuralCheck, type Submission } from "@seshat/core";
 import { parseSignature } from "@seshat/graph";
 
 /** A named hole of a sketch: an auxiliary lemma `aux_<name>` whose proof is `sorry`. */
@@ -357,3 +357,61 @@ export function dropHeaderImports(aux: string, header: string): { aux: string; d
   });
   return dropped.length === 0 ? { aux, dropped } : { aux: lines.join("\n").replace(/^\n+/, ""), dropped };
 }
+
+/** The most characters of a person's Lean sketch (`harness solve --sketch FILE.lean`, plan change VL6). */
+export const MAX_LEAN_SKETCH_CHARS = 200_000;
+
+/** A person's Lean sketch, read as M12 reads a submission (plan change VL6). */
+export interface LeanSketchFile {
+  /** The declarations before the target (AUX, the header's imports left out) and the target's proof (PROOF, as tactics). */
+  submission: { aux: string; proof: string };
+  /** The file's last declaration: its name and its statement in signature form. */
+  target: { name: string; statement: string };
+}
+
+/**
+ * Reads a person's Lean sketch (plan change VL6): a file of declarations in signature form whose last one is the target. The holes are `aux_` lemmas proved by
+ * `sorry`; definitions and proved `aux_` lemmas may stand among them; the target's proof uses the holes by name and has no `sorry` of its own. The `import`
+ * lines the header has are left out (without a header, every `import` line is); everything else before the target is the AUX region, and the validator's
+ * screen (`structuralCheck`, holes allowed) reads it and the proof before Lean does. Returns why the file is no sketch, or its regions and target.
+ */
+export function readLeanSketch(text: string, header?: string): LeanSketchFile | { problem: string } {
+  if (text.trim() === "") return { problem: "the sketch is empty" };
+  if (text.length > MAX_LEAN_SKETCH_CHARS) return { problem: `the sketch is ${text.length} characters long; the limit is ${MAX_LEAN_SKETCH_CHARS}` };
+  const last = splitCommands(text).filter((c) => c.kind === "code").at(-1);
+  const head = last === undefined ? undefined : readDeclarationHead(last.text);
+  if (head === undefined || (head.keyword !== "theorem" && head.keyword !== "lemma") || head.name === "") return { problem: "its last declaration is not a theorem: a Lean sketch ends in the target" };
+  let sketch: ReturnType<typeof prepareSketch>;
+  try {
+    sketch = prepareSketch(text, head.name);
+  } catch (error) {
+    return { problem: `its target ${head.name} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const prefix = header === undefined ? sketch.prefix.split("\n").filter((line) => !/^import[ \t]/.test(line)).join("\n") : dropHeaderImports(sketch.prefix, header).aux;
+  const submission = { aux: prefix.trim(), proof: sketch.originalProof };
+  const refused = structuralCheck(submission, SKETCH_POLICY);
+  if (refused.length > 0) return { problem: `the validator refuses it: ${refused.slice(0, 3).join("; ")}${refused.length > 3 ? ` (and ${refused.length - 3} more)` : ""}` };
+  return { submission, target: { name: head.name, statement: sketch.statement } };
+}
+
+/**
+ * What is wrong with a person's Lean sketch for the signed statement, before anything is spent (plan change VL6), or the sketch and its holes: the file must read
+ * (`readLeanSketch`), its last declaration must state the signed statement (compared as `statementIdV0` compares texts: comments and white space aside), and it
+ * must read as a blueprint of that target (`readSketch`: at least one hole, the target's proof without a `sorry` of its own, no cycle, no hole that restates
+ * the target). Whether Lean accepts it is M12's check, in the run.
+ */
+export function leanSketchFor(text: string, signed: string, header?: string): (LeanSketchFile & { holes: string[] }) | { problem: string } {
+  const read = readLeanSketch(text, header);
+  if ("problem" in read) return read;
+  if (statementIdV0(read.target.statement) !== statementIdV0(signed)) {
+    return { problem: `its last declaration, ${read.target.name}, states ${clipText(read.target.statement)}, which is not the signed statement ${clipText(signed)}: the target stays the signed one` };
+  }
+  const reading = readSketch(read.submission, { blueprint: true, target: signed });
+  if (reading.problem !== undefined) return { problem: `it is not a blueprint: ${reading.problem}` };
+  return { ...read, holes: reading.holes.map((h) => h.name) };
+}
+
+const clipText = (text: string): string => {
+  const one = text.replace(/\s+/g, " ").trim();
+  return `\`${one.length > 120 ? `${one.slice(0, 119)}…` : one}\``;
+};

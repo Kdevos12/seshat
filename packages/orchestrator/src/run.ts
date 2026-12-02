@@ -33,7 +33,7 @@ import { CARD_NOTES_CHARS, frontier as frontierOf, frontierGrowth, type Frontier
 import { maskedCount } from "./mask.ts";
 import { LEAN_SEARCH, LeanSearchPush, PRIVATE_REASON, RegistryLeanSearch } from "@seshat/lean-search";
 import { LEAN_CERTIFY, messageOf, pricesHash, RegistryLeanCertifier, RegistryLeanChecker, type Registry } from "@seshat/registry";
-import { type GateSettings, gateSettings, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
+import { type GateSettings, gateSettings, leanSketchFor, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
 import { type Grant, markOf, NO_MARK, recordedRounds, Rotation } from "./rounds.ts";
 import { Breakpoints } from "./breakpoints.ts";
 import { BudgetGate } from "./budget-gate.ts";
@@ -84,8 +84,8 @@ import { RunSetupError } from "./setup-error.ts";
 import { docstringOf, LIT_SEARCH } from "@seshat/lit";
 import { checkIntake, type IntakeConfig, INTAKE_P_SUCCESS, intakeStep, recordConsent } from "./intake.ts";
 import { checkConsult, type ConsultConfig } from "./consult.ts";
-import { describeRoles, RoleBook, type RolesConfig, resolveRoles } from "./roles.ts";
-import { recordSketch, sketchProblem } from "./sketch.ts";
+import { describeRoles, RoleBook, roleWarnings, type RolesConfig, resolveRoles } from "./roles.ts";
+import { recordLeanSketch, recordSketch, sketchProblem } from "./sketch.ts";
 import { checkTools, COMPUTE_TOOLS, computeFallbacks, pinTools, toolName } from "./tools.ts";
 import { fileStatement } from "./solve-tools.ts";
 import { computeFirstCases } from "./first-cases.ts";
@@ -94,7 +94,8 @@ import { type RestartsConfig, resolveRestarts, restartsConfigProblems } from "./
 import { checkLeanDraft, leanDraft, type LeanDraftConfig, type LeanDraftDeps } from "./lean-draft.ts";
 import { checkSorryBattery, type SorryBatteryConfig } from "./sorry-battery.ts";
 import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
-import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
+import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
+import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
 import { checkInformalFirst, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
 import type { TestLemmas } from "@seshat/induction";
@@ -192,6 +193,13 @@ export interface RunConfig {
    * Absent: off.
    */
   longProof?: LongProofConfig;
+  /**
+   * The external coding agent on a hole (plan change EA3, documentation/scheduler.md, "An external coding agent at the maximum depth"): under `longProof`, a hole
+   * of M12 whose sessions ended `too_hard` past DP7's limit (not for the budget, not suspected false) is handed to this agent, through the `coding-agent`
+   * builder's job `hole`, at most `maxHoles` per problem (default 1); its proof goes through `validate`, its last message is quoted data. The agent's settings
+   * as in `config/library-builder.json`, with `rounds` (ACP, default 2), `timeoutSec` (default 900), `budgetUsd` and `allowUnmetered`. Absent: off.
+   */
+  externalAgent?: ExternalAgentConfig;
   /** The prompt cache retention asked of the provider with every request of a session; absent: the provider's own default. */
   cacheRetention?: CacheRetention;
   /**
@@ -443,6 +451,13 @@ export interface RunOptions {
    */
   sketch?: string;
   /**
+   * A person's Lean sketch (`harness solve --sketch FILE.lean`, plan change VL6, documentation/human.md, "A person's Lean sketch"): the file's text, for a run of one
+   * problem with line M12 and its option `blueprints`. Its last declaration must state the problem's statement (the signed one), or the run is refused before
+   * anything is written. It is journaled once, when the problem is registered, as a `lean_sketch` node written by `human:NAME` with the file as a blob, and M12
+   * makes it the problem's first blueprint. It changes no status. Ignored by a resume, which finds it in the journal.
+   */
+  leanSketch?: string;
+  /**
    * Test lemmas the caller already ran for a problem's statement, by problem id (`harness solve` runs them to show them before the signature):
    * the intake step records them and does not run them again.
    */
@@ -553,6 +568,7 @@ export function checkConfig(config: RunConfig): string[] {
   if (config.budgetShare !== undefined && !(config.budgetShare > 0)) problems.push(`budgetShare must be above 0, got ${config.budgetShare}`);
   problems.push(...frontierConfigProblems(config.frontier));
   problems.push(...longProofConfigProblems(config.longProof, config.triage === true, (config.lines ?? []).includes("M12") && config.lineOptions?.M12?.blueprints === true));
+  problems.push(...externalAgentProblems(config.externalAgent, { longProof: config.longProof !== undefined, blueprints: (config.lines ?? []).includes("M12") && config.lineOptions?.M12?.blueprints === true }));
   problems.push(...restartsConfigProblems(config.restarts));
   problems.push(...campaignConfigProblems(config.campaign));
   if (config.campaign !== undefined && config.horizon !== "campaign") problems.push("campaign settings go with horizon campaign");
@@ -711,7 +727,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
   }
   if (problems.length > 0) throw new RunSetupError(`invalid run configuration: ${problems.join("; ")}`);
   // `longProof` turns on M12's draft from the informal proof (plan changes LP2, DP1, DP3), its frozen links (LP3), its local redraft of a hole that ended too hard
-  // (DP7, to `depth`) and, with `holeProgress`, the continuation of a hole while Lean shows progress (VL3) where M12 has blueprints, and M3's candidates from them (DP5);
+  // (DP7, to `depth`), its order of a hole suspected false (VL4, `suspectFirst`), the draft's definitions (VL5a, `localDefs`), `decide +kernel` in the hole pre-flight (VL9, `kernelDecide`) and, with `holeProgress`, the continuation of a hole while Lean shows progress (VL3)
+  // where M12 has blueprints, and M3's candidates from them (DP5);
   // a value the person gave for those options stays.
   const lp = config.longProof;
   const lineOptions =
@@ -723,10 +740,17 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             ...(lp.freeze !== false ? { freeze: true } : {}),
             ...((lp.depth ?? DEFAULT_REDRAFT_DEPTH) > 0 ? { redraftDepth: lp.depth ?? DEFAULT_REDRAFT_DEPTH } : {}),
             ...(lp.holeProgress === true ? { holeProgress: true } : {}),
+            // A hole suspected false is priced low, pre-flighted before the choice and redrafted first (VL4).
+            suspectFirst: true,
+            // The draft may declare definitions, screened before Lean sees them, which the holes carry and the frozen links lock (VL5a).
+            localDefs: true,
+            // The pre-flight may close a hole with `decide +kernel`, first on a chunk of a range (VL9).
+            kernelDecide: true,
             ...config.lineOptions.M12,
           },
           // M3 reads its candidates from the lemmas M12 locks, failed attempts included (DP5).
-          ...((config.lines ?? []).includes("M3") && lp.freeze !== false ? { M3: { fromFrozen: true, ...config.lineOptions.M3 } } : {}),
+          // Past the view's bound, M3's library_search searches the frozen links as a second corpus (VL5b).
+          ...((config.lines ?? []).includes("M3") && lp.freeze !== false ? { M3: { fromFrozen: true, frozenShowAll: lockedViewOf(lp)?.showAll ?? DEFAULT_SHOW_ALL, ...config.lineOptions.M3 } } : {}),
         }
       : (config.lineOptions ?? {});
   const enabled = resolveLines(config.lines ?? [], o.lines ?? LINES, lineOptions);
@@ -795,6 +819,22 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     const flaw = sketchProblem(o.sketch);
     if (flaw !== undefined) throw new RunSetupError(flaw);
     if (o.problems.length !== 1) throw new RunSetupError(`a sketch is for one problem, and this run has ${o.problems.length}: --sketch goes with a single statement`);
+  }
+  // A person's Lean sketch (VL6): refused before anything is written when it does not read, does not end in the problem's statement, or has no line to read it.
+  if (o.leanSketch !== undefined && resume === undefined) {
+    if (o.sketch !== undefined) throw new RunSetupError("a run takes one sketch: a text sketch or a Lean sketch, not both");
+    if (o.problems.length !== 1) throw new RunSetupError(`a sketch is for one problem, and this run has ${o.problems.length}: --sketch goes with a single statement`);
+    if (!enabled.lines.some((entry) => entry.line.id === "M12" && entry.options.blueprints === true)) throw new RunSetupError("a Lean sketch is read by line M12 with its option blueprints: enable them");
+    // Read under the problem's header, as M12 reads it; a file that does not load is the problem's own error, reported when it runs.
+    const entry = o.problems[0] as ProblemEntry;
+    let header: string | undefined;
+    try {
+      header = loadProblem(o.checkout, entry).sketch.prefix;
+    } catch {
+      header = undefined;
+    }
+    const read = leanSketchFor(o.leanSketch, entry.statement, header);
+    if ("problem" in read) throw new RunSetupError(`the Lean sketch: ${read.problem}`);
   }
   const proverRoleModel = config.roles?.prover?.model;
   const proverModel = proverRoleModel === undefined || proverRoleModel === config.model ? model : await resolveModel(o.models, proverRoleModel);
@@ -1018,6 +1058,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       ...(config.leanDraft !== undefined ? { leanDraft: { ...config.leanDraft } } : {}),
       ...(config.triage === true ? { triage: true } : {}),
       ...(config.longProof !== undefined ? { longProof: { ...config.longProof } } : {}),
+      // The agent, its transport and its caps; never its command, sandbox or variables, which may hold a key.
+      ...(config.externalAgent !== undefined ? { externalAgent: externalAgentRecord(config.externalAgent) } : {}),
       ...(config.stateCard === true ? { stateCard: true } : {}),
       ...(config.consolidation === true ? { consolidation: true } : {}),
       ...(config.budgetRounds === true ? { budgetRounds: true } : {}),
@@ -1082,6 +1124,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     log(`run ${runId}: ${o.problems.length} problem(s) of ${o.index.benchId} with ${config.model} on host ${registry.host.host}, in ${o.dir}`);
     log(`shape: ${describeShape(runShape(config))}`);
     if (config.roles !== undefined && describeRoles(config.roles) !== "") log(`roles: ${describeRoles(config.roles)}`);
+    for (const warning of config.roles !== undefined ? roleWarnings(config.roles) : []) log(`warning: ${warning}`);
     for (const note of pinned.notes) log(note);
     log(certifierNote);
     if (leanEnvNote !== undefined) log(leanEnvNote);
@@ -1123,7 +1166,13 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
   // given on purpose (--run-budget-usd, a turn's usd), and said in the log otherwise (the default per-problem budget
   // is always there, and a free local model is legitimate).
   const roleModels = new Set<string>(
-    config.roles === undefined ? [] : [...Object.entries(config.roles).flatMap(([, role]) => (typeof (role as { model?: unknown }).model === "string" ? [(role as { model: string }).model] : []))],
+    config.roles === undefined
+      ? []
+      : [
+          ...Object.entries(config.roles).flatMap(([, role]) => (typeof (role as { model?: unknown }).model === "string" ? [(role as { model: string }).model] : [])),
+          // A role's `deeper` model (MM1) is charged at its own price like any role model, so an unpriced one is refused under a cap as well.
+          ...Object.values(config.roles).flatMap((role) => (typeof (role as { deeper?: { model?: unknown } }).deeper?.model === "string" ? [(role as { deeper: { model: string } }).deeper.model] : [])),
+        ],
   );
   for (const name of [...new Set([...ranking.order, ...roleModels])]) {
     const slash = name.indexOf("/");
@@ -1203,6 +1252,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       log,
       seed: config.seed ?? runId,
       ...(config.longProof !== undefined ? { longProof: true } : {}),
+      ...(config.externalAgent !== undefined ? { externalAgent: config.externalAgent } : {}),
       transcript,
       ...(leanSearch !== undefined ? { leanSearch } : {}),
       // The lines get the run's battery, or the default one under `longProof` (the draft's steps, DP1, and the hole sessions, DP4).
@@ -1411,6 +1461,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       );
       // The person's sketch, once, as a hint of the claim (never a status); the first briefing and the planner read it from the journal.
       if (o.sketch !== undefined) recordSketch(journal, { ...(o.user !== undefined ? { by: o.user } : {}), claimId, text: o.sketch });
+      // A person's Lean sketch, once, as a file of the claim (VL6); M12 makes it the first blueprint before the first outer session.
+      if (o.leanSketch !== undefined) recordLeanSketch(journal, blobs, { ...(o.user !== undefined ? { by: o.user } : {}), claimId, problemId: entry.id, text: o.leanSketch });
     }
     const finish = (outcome: ProblemOutcome, reason?: string, proof?: string): ProblemResult => {
       const durationMs = Math.round(performance.now() - started);
@@ -1545,8 +1597,10 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       }
 
       ledger.onExhausted(() => controller.abort(ABORT_BUDGET));
+      // Under `longProof` with frozen links the view of the locked prefix is bounded (VL5b); at or below its bound it is what it was.
+      const lockedView = config.longProof === undefined ? undefined : lockedViewOf(config.longProof);
       const workbench = new Workbench({
-        journal, registry, problem, claimId, problemId: entry.id, reference, blobs, ...(certifier !== undefined ? { certifier } : {}),
+        journal, registry, problem, claimId, problemId: entry.id, reference, blobs, ...(certifier !== undefined ? { certifier } : {}), ...(lockedView !== undefined ? { lockedView } : {}),
       });
       live.workbench = workbench;
       workbench.onCandidate(() => controller.abort(ABORT_SOLVED));

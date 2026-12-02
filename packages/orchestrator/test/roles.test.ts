@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { HarnessEvent } from "@seshat/core";
 import { createM12Line } from "@seshat/scheduler";
-import { buildReport, describeSet, RunSetupError, renderRunReport } from "../src/index.ts";
-import { checkRoles, describeRoles, PlannerEscalation, RoleBook } from "../src/roles.ts";
-import { BP_AUX, BP_PROOF, blueprintAnswer, LEFT_STUB } from "./blueprint-helpers.ts";
-import { call, check, DemoLean, demoRun, ofType, pricedRegistry, say } from "./m0-helpers.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { BARE_MACHINE } from "../../ui/test/helpers.ts";
+import { buildReport, describeSet, RunSetupError, renderRunReport, solveCommand } from "../src/index.ts";
+import { checkRoles, describeRoles, PlannerEscalation, RoleBook, roleWarnings } from "../src/roles.ts";
+import { BP_AUX, BP_PROOF, blueprintAnswer, HARD_AUX, LEFT_STUB } from "./blueprint-helpers.ts";
+import { liftAnswer } from "./lift-helpers.ts";
+import { call, check, DemoLean, demoRun, ofType, pricedRegistry, say, tempDir } from "./m0-helpers.ts";
 import { sessionPromptOf } from "./resume-helpers.ts";
 
 const PLANNER = "faux/planner";
@@ -183,11 +188,138 @@ describe("roles (CA15, CA23)", () => {
     assert.match(checkRoles({ planner: { settings: { thinking: "deep" as never } } }).join(";"), /thinking must be one of/);
     const roles = { planner: { model: PLANNER, settings: { temperature: 0.2 } }, escalation: { model: ADVISOR } };
     assert.equal(describeRoles(roles), "planner on faux/planner (temperature 0.2); escalation to faux/advisor");
-    assert.match(describeSet("v2", undefined, { roles }).join(";"), /roles \(asked for with --role\): planner on faux\/planner/);
+    assert.match(describeSet("v2", undefined, { roles }).join(";"), /roles \(asked for with --role or a settings file\): planner on faux\/planner/);
     for (const name of ["v1", "v2"] as const) assert.doesNotMatch(describeSet(name).join(";"), /roles/);
     const book = new RoleBook(roles, { model: "faux/prover", thinkingLevel: "medium" });
     assert.equal(book.use("hole").model, "faux/prover");
     assert.equal(book.use("planner").record?.temperature, 0.2);
+  });
+
+  it("are said in solve's defaults line when a settings file sets them, as the settings panel writes it (plan change MM2)", async () => {
+    const model = { provider: "acme", id: "mid", name: "mid", api: "openai-completions", baseUrl: "http://x", input: ["text"], reasoning: false, contextWindow: 128_000, maxTokens: 8000, cost: { input: 0.1, output: 0.5, cacheRead: 0, cacheWrite: 0 } } as Model<Api>;
+    const models = { getAvailable: async () => [model], getModel: (p: string, id: string) => (p === "acme" && id === "mid" ? model : undefined) } as unknown as Models;
+    const settings = join(tempDir(), "settings.json");
+    writeFileSync(settings, JSON.stringify({ roles: { planner: { model: "acme/mid", deeper: { model: "acme/strong" } }, hole: { model: "acme/mid" }, verifier: { model: "acme/mid" }, escalation: { model: "acme/strong", maxShare: 0.3 } } }));
+    const out: string[] = [];
+    // The run after the start output fails on the stub; the banner is what this test reads.
+    await solveCommand("(n : ℕ) : n + 0 = n", { out: join(tempDir(), "run"), noCheck: true, max: 2, host: "local", yes: true, model: "acme/mid", settings }, { out: (l) => out.push(l), err: () => {}, models, system: BARE_MACHINE }).catch(() => 0);
+    const line = out.find((l) => l.startsWith("Defaults: ")) ?? "";
+    assert.match(line, /roles \(asked for with --role or a settings file\): planner on acme\/mid, deeper on acme\/strong; hole on acme\/mid; verifier on acme\/mid; escalation to acme\/strong \(at most 0\.3 of the allowance\)/);
+  });
+});
+
+/** DP7's scenario (long-proof.test.ts): the outer session leaves aux_hard, whose session ends too hard, so the planner redrafts it in two steps on its own file. */
+const HARD_BLUEPRINT = `-- step 1: two commutes with n\n${HARD_AUX}\n\nlemma aux_third (n : ℕ) : n * 1 = n := by\n  sorry`;
+const HARD_PROOF = "exact main_ok aux_hard aux_third";
+const SUB = `-- step 1: two is one plus one
+have h_1 : n + 2 = n + 1 + 1 := by sorry
+-- step 2: regroup
+have h_2 : n + 1 + 1 = 2 + n := by sorry
+exact main_ok`;
+const DEEP = "faux/deep";
+
+/**
+ * A request as the faux provider got it: the model's id, and the context and options without what differs from one run to the next (the times, the
+ * abort signal, the session ids, the faux provider's api and tool-call ids) and without the model's description, which is the id above.
+ */
+interface Sent {
+  model: string;
+  request: string;
+}
+const normal = (key: string, value: unknown): unknown =>
+  ["timestamp", "durationMs", "signal", "sessionId"].includes(key) || (key === "model" && typeof value === "object")
+    ? undefined
+    : typeof value === "string" && /^(faux|tool):\d+:/.test(value)
+      ? value.split(":")[0]
+      : value;
+const capture = (sent: Sent[], response: ReturnType<typeof say>) => (context: Context, options: unknown, _state: unknown, model: { id: string }) => {
+  sent.push({ model: model.id, request: JSON.stringify({ context, options }, normal) });
+  return response;
+};
+
+/** The DP7 run: the outer session (2 responses), aux_hard's session (depth 0), the redraft's planner call (depth 1), and its two holes' sessions (depth 1). */
+async function redrafted(roles: Record<string, unknown> | undefined, sent: Sent[] = []) {
+  return await demoRun({
+    lines: { M12: createM12Line() },
+    config: {
+      lines: ["M12"], provers: 1, sessions: 1, triage: true, longProof: {},
+      lineOptions: { M12: { blueprints: true, refine: false, holeSessions: 1, rounds: 1, ageRatio: 1, weightRatio: 0 } },
+      ...(roles !== undefined ? { roles } : {}),
+    } as never,
+    lean: new DemoLean(liftAnswer),
+    extraModels: ["planner", "hole", "deep"],
+    extraPrices: { deep: 40 },
+    responses: [check(HARD_PROOF, HARD_BLUEPRINT), say("Two lemmas are left."), say("I cannot do this."), say(JSON.stringify({ proof: SUB })), check("exact hole_ok"), check("exact hole_ok")].map((r) => capture(sent, r)) as never,
+  });
+}
+const holes = (events: readonly HarnessEvent[]) => ofType(events, "model_call.finished").filter((m) => m.data.site === "scheduler.hole");
+
+describe("a model by depth (MM1)", () => {
+  it("a depth-1 redraft goes to planner.deeper's model and is charged at its price; the depth-0 calls keep the role's own", { timeout: 60000 }, async () => {
+    const sent: Sent[] = [];
+    const { events, faux } = await redrafted({ planner: { model: PLANNER, deeper: { model: DEEP, settings: { temperature: 0.1 } } }, hole: { model: HOLE } }, sent);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.deepEqual(sent.map((s) => s.model), ["prover", "prover", "hole", "deep", "hole", "hole"], "only the redraft's call went to the deeper model");
+    const [call, ...more] = planned(events);
+    assert.equal(more.length, 0);
+    assert.deepEqual([call?.data.model, call?.data.role, call?.data.depth, call?.data.settings], [DEEP, "planner", 1, { temperature: 0.1 }], "the role stays planner; the depth is recorded");
+    assert.ok(Math.abs((call?.data.usd ?? 0) - dollars(call as never, 40)) < 1e-9, `charged at the deeper model's price: ${call?.data.usd}`);
+    assert.equal(JSON.parse(sent[3]?.request ?? "{}").options.temperature, 0.1, "deeper's settings are sent with its calls");
+    // The hole role has no deeper: its sessions keep its model at any depth, and record their depth.
+    const sessions = holes(events);
+    assert.ok(sessions.every((m) => m.data.model === HOLE && m.data.role === "hole"));
+    assert.deepEqual([...new Set(sessions.map((m) => m.data.depth))], [undefined, 1], "aux_hard's session is at depth 0, the redraft's holes at depth 1");
+  });
+
+  it("the hole role's deeper model works the redraft's holes, and aux_hard's own session stays on the hole's model", { timeout: 60000 }, async () => {
+    const sent: Sent[] = [];
+    const { events, faux } = await redrafted({ hole: { model: HOLE, settings: { temperature: 0.3 }, deeper: { model: DEEP } } }, sent);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.deepEqual(sent.map((s) => s.model), ["prover", "prover", "hole", "prover", "deep", "deep"]);
+    const sessions = holes(events);
+    const [first, ...deeper] = sessions;
+    assert.deepEqual([first?.data.model, first?.data.depth, first?.data.settings], [HOLE, undefined, { temperature: 0.3 }]);
+    assert.ok(deeper.length >= 2 && deeper.every((m) => m.data.model === DEEP && m.data.role === "hole" && m.data.depth === 1));
+    assert.deepEqual(deeper[0]?.data.settings, { temperature: 0.3 }, "no deeper settings: the role's own");
+    assert.ok(deeper.every((m) => Math.abs(m.data.usd - dollars(m as never, 40)) < 1e-9), "charged at the deeper model's price");
+    // The planner's redraft call has no role named: the run's model, its depth recorded.
+    assert.deepEqual([planned(events)[0]?.data.model, planned(events)[0]?.data.role, planned(events)[0]?.data.depth], ["faux/prover", undefined, 1]);
+  });
+
+  it("with no deeper the requests are byte-identical, at every depth", { timeout: 60000 }, async () => {
+    const none: Sent[] = [];
+    const named: Sent[] = [];
+    await redrafted(undefined, none);
+    await redrafted({ planner: { model: "faux/prover" }, hole: { model: "faux/prover" } }, named);
+    assert.equal(none.length, 6);
+    assert.deepEqual(named, none, "roles on the run's model with no deeper send what no roles send");
+    // And deeper changes the redraft's request in its model alone.
+    const deep: Sent[] = [];
+    await redrafted({ planner: { model: "faux/prover", deeper: { model: DEEP } } }, deep);
+    assert.deepEqual(deep.map((s) => s.request), none.map((s) => s.request));
+    assert.deepEqual(deep.map((s) => s.model), ["prover", "prover", "prover", "deep", "prover", "prover"]);
+  });
+
+  it("is checked and resolved at the start like any role model, and described", async () => {
+    assert.deepEqual(checkRoles({ planner: { deeper: { model: DEEP, settings: { thinking: "high" } } }, hole: { deeper: {} } }), []);
+    assert.match(checkRoles({ prover: { deeper: { model: DEEP } } }).join(";"), /roles\.prover\.deeper: only planner and hole/);
+    assert.match(checkRoles({ planner: { deeper: { model: "nonesuch" } } }).join(";"), /roles\.planner\.deeper\.model "nonesuch": expected provider\/id/);
+    assert.match(checkRoles({ planner: { deeper: { settings: { temperature: 3 } } } }).join(";"), /roles\.planner\.deeper\.settings\.temperature must be a number from 0 to 2/);
+    assert.match(checkRoles({ planner: { deeper: { modle: DEEP } } } as never).join(";"), /roles\.planner\.deeper\.modle: unknown key/);
+    // An unknown key of a role is ignored, as before MM1 (a settings file or a recorded run that holds one keeps working), and named in the start log.
+    assert.deepEqual(checkRoles({ planner: { deep: { model: DEEP } } } as never), []);
+    assert.deepEqual(roleWarnings({ planner: { deep: { model: DEEP } }, hole: { model: HOLE } } as never), ["roles.planner.deep: unknown key, ignored; a role has model, settings and deeper"]);
+    // A deeper model with no price is refused under a dollar cap, as any role model is.
+    await assert.rejects(
+      planner({ planner: { deeper: { model: ADVISOR } } }, { extraPrices: { advisor: 0 }, config: { budget: { problemUsd: 5, runUsd: 10 } } }),
+      (error: unknown) => error instanceof RunSetupError && /faux\/advisor has no price/.test(error.message),
+    );
+    await assert.rejects(redrafted({ planner: { deeper: { model: "faux/nonesuch" } } }), (error: unknown) => error instanceof RunSetupError && /roles\.planner\.deeper\.model "faux\/nonesuch"/.test(error.message));
+    assert.equal(describeRoles({ planner: { model: PLANNER, deeper: { model: DEEP, settings: { temperature: 0.1 } } } }), "planner on faux/planner, deeper on faux/deep (temperature 0.1)");
+    const book = new RoleBook({ planner: { model: PLANNER, settings: { temperature: 0.2 }, deeper: { model: DEEP } } }, { model: "faux/prover", thinkingLevel: "medium" });
+    assert.deepEqual([book.use("planner").model, book.use("planner", undefined, undefined, 1).model, book.use("planner", undefined, undefined, 2).model], [PLANNER, DEEP, DEEP]);
+    assert.equal(book.use("planner", undefined, undefined, 1).temperature, 0.2, "no deeper settings: the role's");
+    assert.equal(book.use("hole", undefined, undefined, 1).model, "faux/prover", "a role with no deeper: the same at every depth");
   });
 });
 
@@ -306,5 +438,20 @@ describe("PlannerEscalation", () => {
     assert.equal(next(), ADVISOR);
     spent = 2.5;
     assert.equal(next(), PLANNER);
+  });
+
+  it("sends a call at depth 1 or more to the planner's deeper model, never to the escalation, and counts the rounds the same (MM1)", () => {
+    const deep = new RoleBook({ planner: { model: PLANNER, deeper: { model: DEEP } }, escalation: { model: ADVISOR } }, { model: "faux/prover", thinkingLevel: "off" });
+    const stuck = Array.from({ length: 4 }, (_, k) => ({ rounds: k, holes: 2 }));
+    let at = 0;
+    const escalation = new PlannerEscalation(deep, { rounds: () => stuck[at]?.rounds ?? 0, progress: () => ({ proved: 0, holes: 2 }), allowanceUsd: () => 10, spentOn: () => 0 });
+    const next = (depth: number) => {
+      const choice = escalation.choose(depth);
+      at += 1;
+      return [choice.use.model, choice.escalated !== undefined] as const;
+    };
+    assert.deepEqual([next(0), next(1), next(1), next(0)], [[PLANNER, false], [DEEP, false], [DEEP, false], [ADVISOR, true]]);
+    // Without deeper, a deeper call is the planner's like any other, escalation included.
+    assert.equal(new PlannerEscalation(book, { rounds: () => 0, progress: () => ({ proved: 0, holes: 2 }), allowanceUsd: () => 10, spentOn: () => 0 }).choose(1).use.model, PLANNER);
   });
 });

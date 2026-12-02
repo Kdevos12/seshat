@@ -5,6 +5,7 @@ export * from "./budget.ts";
 export * from "./child.ts";
 export * from "./consortium.ts";
 export * from "./consult.ts";
+export { externalAgentChoices, type ExternalAgentConfig } from "./external-agent.ts";
 export * from "./roles.ts";
 export * from "./doctor.ts";
 export * from "./doctor-agents.ts";

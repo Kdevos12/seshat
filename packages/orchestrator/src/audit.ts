@@ -1,15 +1,15 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BATTERY_RUN, MOVE_NAMES, MOVES, routeStatement } from "@seshat/classical";
-import { BlobStore, extractSubmission, type HarnessEvent, HOLE_VERDICT_KIND, readEvents } from "@seshat/core";
+import { AUX_BEGIN, BlobStore, extractSubmission, type HarnessEvent, HOLE_VERDICT_KIND, readEvents, SUSPECT_FALSE_KIND } from "@seshat/core";
 import { shown } from "@seshat/lit";
-import { informalProofOfNodes } from "@seshat/memory";
+import { ACCEPTED_LEMMAS_KIND, informalProofOfNodes } from "@seshat/memory";
 import { isRefinement, type RefineStopRecord, SESSION_KIND, SKETCH_KIND, type SessionRecord, type SketchRecord } from "@seshat/scheduler";
 import { gateReport } from "./gate-report.ts";
 import { triageOfNodes, triageProblem, TRIAGE_KIND, type TriageResult } from "./triage.ts";
 import { RunSetupError } from "./setup-error.ts";
 import { type OutputKindRow, outputKinds } from "./output-kinds.ts";
-import { auxLemmas, leanLines, leanTheorems, lengthBuckets, type LengthRecord, median, referenceLength } from "./length.ts";
+import { auxLemmas, fitLine, type HoleWaste, leanLines, leanTheorems, lengthBuckets, type LengthRecord, type LengthSlopes, type LineFit, median, referenceLength } from "./length.ts";
 
 /**
  * `harness audit RUN_DIR` (plan change PA15, documentation/audit.md): what a person reads to see why a problem was not certified, built from the
@@ -82,6 +82,8 @@ export interface Audit {
   dossiers: AuditDossier[];
   /** One record for every problem, certified or not (plan change LP1, "Length"). */
   lengths: LengthRecord[];
+  /** The run's two slopes and its share of spend on lost holes (plan change VL2, "Length"). */
+  slopes: LengthSlopes;
   /** Output tokens by role and kind (plan change CL0): one row for each role seen in the run. */
   outputKinds: OutputKindRow[];
   /** The exploration moves of the run's problems (plan change CX1). */
@@ -449,6 +451,12 @@ export function audit(src: AuditSources): Audit {
     const tagged = moveProblems.filter((p) => p.moves.includes(move));
     return { move, problems: tagged.length, certified: tagged.filter((p) => p.certified).length };
   });
+  const problemSpend = (pid: string) => Object.values(spend.get(pid) ?? {}).reduce((a, b) => a + b, 0);
+  const slopes = lengthSlopes(events, blob, attemptProblem, claimStatus, problemSpend);
+  for (const r of lengths) {
+    const waste = slopes.byProblem.get(r.problemId);
+    if (waste !== undefined) r.holeWaste = waste;
+  }
   const finished = events.find((e) => e.type === "run.finished");
   const all = [...sessions.values()];
   return {
@@ -461,9 +469,144 @@ export function audit(src: AuditSources): Audit {
     gateStopsAfterProbe: gateReport(events)?.stoppedAtProbe ?? 0,
     dossiers,
     lengths,
+    slopes: slopes.run,
     outputKinds: outputKinds({ events, blob, ...(src.transcript !== undefined ? { transcript: src.transcript } : {}) }),
     moves: { problems: moveProblems, counts: moveCounts },
   };
+}
+
+/** The statuses a hole is not lost in: Lean settled it, or a check accepted it. */
+const KEPT_STATUSES = new Set(["proved", "computed"]);
+
+/**
+ * Plan change VL2: the run's two slopes, and what hole sessions spent on holes that were lost, read from the journal and the `lean.check` tool runs alone.
+ * - Lean seconds per check against the locked prefix: every `lean.check` run that finished `ok` with its input blob in the directory; x is the Lean lines of the
+ *   frozen lemmas (the texts of every `accepted_lemmas` node of the journal) found in the code before its AUX marker, so a check is measured by what Lean got.
+ * - Input tokens per request against the frozen links: every session response (`attempt.charged`, a resent one left out) and one-shot call
+ *   (`model_call.finished` outside an attempt) of a problem; x is the lemmas the problem's `accepted_lemmas` nodes held before it in the journal.
+ * - The hole sessions' (`m12_session`) dollars on holes that end refuted (or with a Lean-checked negation), suspected false (a `suspect_false` node, the hole
+ *   neither proved nor computed), or abandoned (a hole of a blueprint a later refinement round replaced, outside the current blueprints, neither proved nor computed).
+ */
+function lengthSlopes(
+  events: readonly HarnessEvent[],
+  blob: (hash: string) => string | undefined,
+  attemptProblem: ReadonlyMap<string, string>,
+  claimStatus: ReadonlyMap<string, string>,
+  problemSpend: (problemId: string) => number,
+): { run: LengthSlopes; byProblem: Map<string, HoleWaste> } {
+  // The frozen lemmas' texts, and how many links each problem had locked so far in journal order.
+  const frozenTexts = new Map<string, number>();
+  const links = new Map<string, number>();
+  const requests: Array<{ x: number; y: number }> = [];
+  const checks = new Map<string, { inputHash: string }>();
+  const timed: Array<{ inputHash: string; ms: number }> = [];
+  const sessions: SessionRecord[] = [];
+  const suspected = new Set<string>();
+  const sketchesOf = new Map<string, SketchRecord[]>();
+  for (const e of events) {
+    if (e.type === "node.recorded") {
+      const d = obj(e.data.data);
+      if (e.data.kind === ACCEPTED_LEMMAS_KIND && Array.isArray(d?.lemmas)) {
+        for (const l of d.lemmas) {
+          const hash = obj(l)?.proofHash;
+          const text = typeof hash === "string" ? blob(hash)?.trim() : undefined;
+          if (text !== undefined && text !== "" && !frozenTexts.has(text)) frozenTexts.set(text, leanLines(text));
+        }
+        if (typeof d.problemId === "string") links.set(d.problemId, (links.get(d.problemId) ?? 0) + d.lemmas.length);
+      } else if (e.data.kind === SESSION_KIND && typeof d?.problemId === "string" && typeof d.claimId === "string") sessions.push(e.data.data as unknown as SessionRecord);
+      else if (e.data.kind === SUSPECT_FALSE_KIND && e.data.claimId !== undefined) suspected.add(e.data.claimId);
+      else if (e.data.kind === SKETCH_KIND && typeof d?.problemId === "string") sketchesOf.set(d.problemId, [...(sketchesOf.get(d.problemId) ?? []), e.data.data as unknown as SketchRecord]);
+    } else if (e.type === "attempt.charged" && e.data.retry === undefined) {
+      const pid = attemptProblem.get(e.data.attemptId);
+      if (pid !== undefined) requests.push({ x: links.get(pid) ?? 0, y: e.data.inputTokens });
+    } else if (e.type === "model_call.finished" && e.data.attemptId === undefined && e.data.outcome === "ok" && e.data.problemId !== undefined) {
+      requests.push({ x: links.get(e.data.problemId) ?? 0, y: e.data.inputTokens });
+    } else if (e.type === "tool_run.started" && e.data.capability === "lean.check") {
+      checks.set(e.data.toolRunId, { inputHash: e.data.inputHash });
+    } else if (e.type === "tool_run.finished" && e.data.outcome === "ok") {
+      const run = checks.get(e.data.toolRunId);
+      if (run !== undefined) timed.push({ inputHash: run.inputHash, ms: e.data.durationMs });
+    }
+  }
+  const checkPoints: Array<{ x: number; y: number }> = [];
+  for (const t of timed) {
+    const input = blob(t.inputHash);
+    if (input === undefined) continue;
+    let codes: string[];
+    try {
+      const snippets = obj(JSON.parse(input))?.snippets;
+      if (!Array.isArray(snippets)) continue;
+      codes = snippets.flatMap((s) => (typeof obj(s)?.code === "string" ? [obj(s)?.code as string] : []));
+    } catch {
+      continue;
+    }
+    let lines = 0;
+    for (const code of codes) {
+      const at = code.indexOf(AUX_BEGIN);
+      const prefix = at < 0 ? code : code.slice(0, at);
+      for (const [text, n] of frozenTexts) if (prefix.includes(text)) lines += n;
+    }
+    checkPoints.push({ x: lines, y: t.ms / 1000 });
+  }
+
+  // The holes each problem works now: its last healthy, registered blueprint's, and the holes of their redrafts, nested.
+  const currentOf = (records: readonly SketchRecord[]): Set<string> => {
+    const live = (r: SketchRecord) => r.healthy && r.registered;
+    const now = new Set(records.filter((r) => r.redraftOf === undefined && live(r)).at(-1)?.holes ?? []);
+    const queue = [...now];
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      for (const h of records.filter((r) => r.redraftOf === id && live(r)).at(-1)?.holes ?? []) {
+        if (now.has(h)) continue;
+        now.add(h);
+        queue.push(h);
+      }
+    }
+    return now;
+  };
+  const byProblem = new Map<string, HoleWaste>();
+  const problems = [...new Set(sessions.map((r) => r.problemId))];
+  for (const pid of problems) {
+    const records = sketchesOf.get(pid) ?? [];
+    const current = currentOf(records);
+    // A hole is abandoned when a refinement round's record comes after the record that made it, and it is not among the holes worked now.
+    const replaced = (claimId: string): boolean => {
+      const first = records.findIndex((r) => r.holes.includes(claimId));
+      return first >= 0 && !current.has(claimId) && records.slice(first + 1).some((r) => isRefinement(r) && r.redraftOf === undefined && r.registered);
+    };
+    const mine = sessions.filter((r) => r.problemId === pid);
+    const refutedBySession = new Set(mine.filter((r) => r.verdict === "statement_wrong" && r.negationValidated === true).map((r) => r.claimId));
+    const classOf = (claimId: string): "false" | "suspect" | "abandoned" | undefined => {
+      const status = claimStatus.get(claimId);
+      if (status === "refuted" || refutedBySession.has(claimId)) return "false";
+      if (status !== undefined && KEPT_STATUSES.has(status)) return undefined;
+      if (suspected.has(claimId)) return "suspect";
+      return replaced(claimId) ? "abandoned" : undefined;
+    };
+    const waste: HoleWaste = { usd: { false: 0, suspect: 0, abandoned: 0 }, holes: { false: 0, suspect: 0, abandoned: 0 }, sessionsUsd: 0, spendUsd: problemSpend(pid) };
+    const counted = new Set<string>();
+    for (const r of mine) {
+      const usd = Number.isFinite(r.usd) ? r.usd : 0;
+      waste.sessionsUsd += usd;
+      const c = classOf(r.claimId);
+      if (c === undefined) continue;
+      waste.usd[c] += usd;
+      if (!counted.has(r.claimId)) waste.holes[c] += 1;
+      counted.add(r.claimId);
+    }
+    if (waste.spendUsd > 0) waste.share = (waste.usd.false + waste.usd.suspect + waste.usd.abandoned) / waste.spendUsd;
+    byProblem.set(pid, waste);
+  }
+  const total: HoleWaste = { usd: { false: 0, suspect: 0, abandoned: 0 }, holes: { false: 0, suspect: 0, abandoned: 0 }, sessionsUsd: 0, spendUsd: 0 };
+  for (const w of byProblem.values()) {
+    for (const k of ["false", "suspect", "abandoned"] as const) {
+      total.usd[k] += w.usd[k];
+      total.holes[k] += w.holes[k];
+    }
+    total.sessionsUsd += w.sessionsUsd;
+    total.spendUsd += w.spendUsd;
+  }
+  if (total.spendUsd > 0) total.share = (total.usd.false + total.usd.suspect + total.usd.abandoned) / total.spendUsd;
+  return { run: { checkSeconds: fitLine(checkPoints), inputTokens: fitLine(requests), holeWaste: total }, byProblem };
 }
 
 /** A fence longer than any run of backticks in the text, so that third-party text cannot close it. */
@@ -480,7 +623,7 @@ const NOT_RECORDED = "not recorded";
 const cell = (v: string | number | undefined): string => (v === undefined ? NOT_RECORDED : String(v));
 
 /** The "Length" section (plan change LP1): every problem, then the success against reference length. */
-function renderLength(lengths: readonly LengthRecord[], heading: string): string[] {
+function renderLength(lengths: readonly LengthRecord[], heading: string, slopes?: LengthSlopes): string[] {
   const out = [
     heading,
     "",
@@ -508,7 +651,33 @@ function renderLength(lengths: readonly LengthRecord[], heading: string): string
   );
   for (const b of lengthBuckets(lengths)) out.push(`| ${b.bucket} | ${b.certified} / ${b.total} | ${cell(b.medianCertifiedLines)} |`);
   out.push("");
+  if (slopes !== undefined) out.push(...renderSlopes(slopes));
   return out;
+}
+
+const num = (n: number): string => (Number.isInteger(n) ? String(n) : Number(n.toPrecision(4)).toString());
+
+/** One fit as a sentence: its n, then the slope and intercept, or why there is none. */
+function fitText(f: LineFit, unit: string, interceptUnit: string): string {
+  if (f.slope === undefined || f.intercept === undefined) return `n = ${f.n}: ${f.reason ?? "no fit"}.`;
+  return `n = ${f.n}: ${num(f.slope)} ${unit}, intercept ${num(f.intercept)} ${interceptUnit}.`;
+}
+
+/** The run's slopes (plan change VL2): two least-squares lines and the share of spend on lost holes. */
+function renderSlopes(s: LengthSlopes): string[] {
+  const w = s.holeWaste;
+  const lost = w.usd.false + w.usd.suspect + w.usd.abandoned;
+  const share = w.share === undefined ? "no spend recorded" : `${(100 * w.share).toFixed(1)}%`;
+  return [
+    "Slopes of the run (plan change VL2; ordinary least squares, fitted only on 3 points or more with some spread in x):",
+    "",
+    `- Lean seconds per check against the Lean lines of the locked prefix in the checked code: ${fitText(s.checkSeconds, "s per line", "s")}`,
+    `- Input tokens per request against the frozen links of the request's problem: ${fitText(s.inputTokens, "tokens per link", "tokens")}`,
+    w.sessionsUsd === 0 && w.spendUsd === 0
+      ? "- Spend on holes that end false, suspect or abandoned by a refinement round: no hole session recorded."
+      : `- Spend on holes that end false, suspect or abandoned by a refinement round: ${usd(lost)} of ${usd(w.spendUsd)} spent on the problems with hole sessions (${share}); false ${usd(w.usd.false)} (${w.holes.false} hole(s)), suspect ${usd(w.usd.suspect)} (${w.holes.suspect}), abandoned ${usd(w.usd.abandoned)} (${w.holes.abandoned}); all hole sessions ${usd(w.sessionsUsd)}.`,
+    "",
+  ];
 }
 
 /** The "Output tokens by role and kind" section (plan change CL0): what each role's output is made of, split by characters. */
@@ -565,7 +734,7 @@ export function renderAudit(a: Audit, title: string, level = 1): string[] {
     `- Problems the budget gate stopped after the probe: ${a.gateStopsAfterProbe}.`,
     "",
   ];
-  out.push(...renderLength(a.lengths, `${h(1)} Length`));
+  out.push(...renderLength(a.lengths, `${h(1)} Length`, a.slopes));
   out.push(...renderOutputKinds(a.outputKinds, `${h(1)} Output tokens by role and kind`));
   out.push(...renderMoves(a.moves, `${h(1)} Exploration moves`));
   for (const d of a.dossiers) {
@@ -668,17 +837,19 @@ export function auditCommand(dir: string, io: AuditIo): string {
   const targets = auditTargets(root);
   const lines: string[] = [];
   const records: Array<LengthRecord & { arm: string; runId?: string }> = [];
+  const slopes: Array<LengthSlopes & { arm: string; runId?: string }> = [];
   const section = (name: string, dir: string, title: string, level: number) => {
     const a = auditOf(dir, reference);
     lines.push(...renderAudit(a, title, level));
     records.push(...a.lengths.map((r) => ({ arm: name, ...(a.runId !== undefined ? { runId: a.runId } : {}), ...r })));
+    slopes.push({ arm: name, ...(a.runId !== undefined ? { runId: a.runId } : {}), ...a.slopes });
   };
   if (targets.length === 1 && targets[0]?.name === "run") section("run", targets[0].dir, "Audit", 1);
   else {
     lines.push("# Audit of an ablation", "", `${targets.length} arm(s), one section each.`, "");
     for (const t of targets) section(t.name, t.dir, `Arm ${t.name}`, 2);
   }
-  writeFileSync(join(root, "length.json"), `${JSON.stringify({ records }, null, 2)}\n`);
+  writeFileSync(join(root, "length.json"), `${JSON.stringify({ records, slopes }, null, 2)}\n`);
   const file = join(root, "audit.md");
   writeFileSync(file, `${lines.join("\n")}\n`);
   io.out(`Audit: ${file}`);

@@ -1,7 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyStatement, DEFAULTS_NAMES, parseSettings, RunSetupError } from "@seshat/orchestrator";
-import { newId } from "@seshat/core";
+import type { Models } from "@earendil-works/pi-ai";
+import { classifyStatement, DEFAULTS_NAMES, parseSettings, resolveModel, resolveRoles, type RolesConfig, RunSetupError } from "@seshat/orchestrator";
+import { newId, readEvents } from "@seshat/core";
 import type { KeyScope } from "./jobs.ts";
 import { readResumeInfo, readRun, runDirectory } from "./reader.ts";
 
@@ -85,11 +86,43 @@ const ID = /^[A-Za-z0-9_][A-Za-z0-9_.:#/-]{0,200}$/;
 const STRATEGY = /^[A-Za-z0-9_][A-Za-z0-9_. -]{0,80}$/;
 const LINE = /^[A-Za-z0-9_]{1,16}$/;
 
-/** The key scope of a model named `PROVIDER/ID`: that provider's key alone. With no model named the command picks the cheapest, so it may need any. */
-function scopeOf(model: string | undefined): KeyScope {
+/**
+ * The key scope of a model named `PROVIDER/ID`: that provider's key alone, and the keys of the providers of the other models the settings name (`others`:
+ * a role's, a deeper or escalation model, the consult model). With no model named the command picks the cheapest, so it may need any.
+ */
+function scopeOf(model: string | undefined, others: readonly string[] = []): KeyScope {
   if (model === undefined) return { mode: "all" };
   const slash = model.indexOf("/");
-  return slash > 0 ? { mode: "provider", provider: model.slice(0, slash) } : { mode: "all" };
+  if (slash <= 0) return { mode: "all" };
+  const provider = model.slice(0, slash);
+  const also = [...new Set(others.map((m) => m.slice(0, Math.max(0, m.indexOf("/")))).filter((p) => p !== "" && p !== provider))];
+  return { mode: "provider", provider, ...(also.length > 0 ? { also } : {}) };
+}
+
+/** The models a settings object names besides the run's: each role's, its deeper one, the escalation's (MM2) and the consult model. */
+export function settingsModels(settings: unknown): string[] {
+  if (typeof settings !== "object" || settings === null) return [];
+  const { roles, consult } = settings as { roles?: Record<string, { model?: unknown; deeper?: { model?: unknown } } | undefined>; consult?: { model?: unknown } };
+  const names = [
+    ...Object.values(roles ?? {}).flatMap((r) => (typeof r === "object" && r !== null ? [r.model, r.deeper?.model] : [])),
+    consult?.model,
+  ];
+  return names.filter((n): n is string => typeof n === "string");
+}
+
+/**
+ * Looks up the models of the settings' `roles` (plan change MM2) as `harness run|solve` does at its start, with the same function (`resolveRoles` over
+ * `resolveModel`): an unknown name, or a provider without credentials, is refused with the command line's words, before anything starts or is written.
+ */
+export async function checkSettingsModels(body: Body, models: Models): Promise<void> {
+  const roles = (body.settings as { roles?: unknown } | undefined | null)?.roles;
+  if (roles === undefined || roles === null || typeof roles !== "object") return;
+  try {
+    await resolveRoles(roles as RolesConfig, (name) => resolveModel(models, name));
+  } catch (error) {
+    if (error instanceof RunSetupError) throw new RequestError(error.message);
+    throw error;
+  }
 }
 
 function runModel(dir: string): string | undefined {
@@ -98,6 +131,20 @@ function runModel(dir: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The key scope of a run taken up again (`resume`, `campaign --resume`): its own model's provider, and the providers of the roles and consult model
+ * that `run.started` recorded (a resumed run keeps the roles it began with, MM2), as `plan` gives a new run. A run whose model cannot be read gets every key.
+ */
+function runScope(dir: string): KeyScope {
+  let config: unknown;
+  try {
+    config = readEvents(join(dir, "journal.jsonl")).find((e) => e.type === "run.started")?.data.config;
+  } catch {
+    config = undefined;
+  }
+  return scopeOf(runModel(dir), settingsModels(config));
 }
 
 function flag(name: string, value: string | number | undefined): string[] {
@@ -136,6 +183,8 @@ function settingsFile(body: Body, kind: "run" | "solve", inputs: string, runId: 
     if (error instanceof RunSetupError) throw new RequestError(error.message);
     throw error;
   }
+  const keys = agentKeyProblem(settings.values.externalAgent);
+  if (keys !== undefined) throw new RequestError(keys);
   const file = join(inputs, `${runId}.settings.json`);
   return {
     flags: [`--settings=${file}`],
@@ -145,6 +194,22 @@ function settingsFile(body: Body, kind: "run" | "solve", inputs: string, runId: 
     },
     remove: () => rmSync(file, { force: true }),
   };
+}
+
+/**
+ * Why the interface will not write these agent settings to a file (plan change EA6), or undefined: a value of the agent's `env` is where a key goes, so the
+ * interface writes it only as a reference, `${env:NAME}`, that `solve` reads from its environment when it starts; a value in clear is refused, not written.
+ */
+export function agentKeyProblem(agent: unknown): string | undefined {
+  if (agent === undefined || agent === null || typeof agent !== "object") return undefined;
+  const env = (agent as { env?: unknown }).env;
+  if (env === undefined) return undefined;
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return "externalAgent.env is an object of variable names";
+  for (const [name, value] of Object.entries(env as Record<string, unknown>)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `externalAgent.env: ${JSON.stringify(name.slice(0, 40))} is not a variable name`;
+    if (typeof value !== "string" || !/^\$\{env:[A-Za-z_][A-Za-z0-9_]*\}$/.test(value)) return `externalAgent.env.${name}: write it as \${env:NAME}, the variable solve reads when it starts; the interface writes no value of the agent's environment into a file`;
+  }
+  return undefined;
 }
 
 /** The flags of a campaign started from the form (UX15): `campaign: { usdPerDay?, until? }`, or undefined for a plain solve. */
@@ -214,7 +279,7 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: false,
-        keys: scopeOf(model),
+        keys: scopeOf(model, settingsModels(body.settings)),
         prepare: () => {
           mkdirSync(inputs, { recursive: true, mode: 0o700 });
           writeFileSync(file, statement, { mode: 0o600, flag: "wx" });
@@ -268,7 +333,7 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: true,
-        keys: scopeOf(model),
+        keys: scopeOf(model, settingsModels(body.settings)),
         ...(chosen.write !== undefined ? { prepare: chosen.write } : {}),
         ...(chosen.remove !== undefined ? { cleanup: chosen.remove } : {}),
       };
@@ -283,15 +348,15 @@ export function plan(kind: string, body: Body, ctx: PlanContext): Planned {
         dir,
         runId,
         mayDetach: true,
-        // The run's own model, as its journal says; a run whose model cannot be read gets every stored key.
-        keys: scopeOf(runModel(dir)),
+        // The run's own model and its roles' models, as its journal says; a run whose model cannot be read gets every stored key.
+        keys: runScope(dir),
       };
     }
     case "campaign": {
       // Takes up a campaign whose supervisor ended (UX15): everything is read from its journal, so nothing else is asked. It may be
       // started detached, so that it outlives this page; a command already working on the run refuses it.
       const { dir, runId } = existingRun(ctx, body);
-      return { kind: "campaign", argv: ["campaign", "--resume", dir], dir, runId, mayDetach: true, keys: scopeOf(runModel(dir)) };
+      return { kind: "campaign", argv: ["campaign", "--resume", dir], dir, runId, mayDetach: true, keys: runScope(dir) };
     }
     case "hint": {
       const { dir, runId } = existingRun(ctx, body);

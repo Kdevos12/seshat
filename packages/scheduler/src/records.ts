@@ -53,6 +53,13 @@ export interface SketchRecord {
   round?: number;
   /** The repair pass's blueprint (CA13): the harness cut the failing blocks of the outer attempt `repairOf` to `sorry`, with no model call. */
   repairOf?: string;
+  /**
+   * A person's Lean sketch (plan change VL6, `harness solve --sketch FILE.lean`): the problem's first blueprint, from the file a person gave, not from a model. `by`
+   * names the person (the run's name, `person` without one) and `file` is the blob of the file as given. Its holes are `open` until Lean proves them.
+   */
+  human?: boolean;
+  by?: string;
+  file?: string;
   /** For a blueprint, the holes each hole declares it may use (`-- uses:`), as names, parallel to `names`. */
   uses?: string[][];
   /**
@@ -65,6 +72,25 @@ export interface SketchRecord {
   /** The `decomposes_into` edge from the problem's claim (or the `redraftOf` hole's) to the holes, once made. */
   edgeId?: string;
 }
+
+/**
+ * A person's Lean sketch as the run received it (plan change VL6): journaled once, when the problem is registered, by `human:NAME`, with the file as a blob. M12
+ * reads it before the first outer session and records the first blueprint from it (an `m12_sketch` with `human: true`). It is a file, not a fact: nothing in it
+ * changes a status.
+ */
+export const LEAN_SKETCH_KIND = "lean_sketch";
+
+export interface LeanSketchRecord {
+  problemId: string;
+  /** The person: the run's name, `person` without one. */
+  by: string;
+  /** The blob of the file, as given. */
+  file: string;
+  chars: number;
+}
+
+/** The `attemptId` of the record M12 makes of a person's Lean sketch. */
+export const HUMAN_SKETCH_ATTEMPT = "human_sketch";
 
 /** A record a refinement round wrote: the planner's, and not a draft from the informal proof. */
 export const isRefinement = (record: Pick<SketchRecord, "planner" | "fromInformal">): boolean => record.planner === true && record.fromInformal !== true;
@@ -113,6 +139,8 @@ export interface SessionRecord {
   argument?: string;
   /** A hole session: Lean's errors plus `sorry` at its first and last check that Lean ran (`HoleSessionResult.progress`). */
   progress?: { first: number; last: number };
+  /** The session was the external coding agent's (plan change EA3): which agent, over which transport, its rounds and what it reported of its cost. */
+  external?: { agent: string; transport: string; rounds: number; usage?: { usd: number; tokens?: number }; unmetered?: boolean; reason?: string };
 }
 
 /** The pre-flight of a hole, before any paid session (CA11): what the battery, `plausible` and the battery on the negation found. An evidence node. */
