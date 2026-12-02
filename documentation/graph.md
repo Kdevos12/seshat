@@ -258,6 +258,13 @@ decides one side from the other.
 
 The proof side is the provers' own work; the twin only adds the other side.
 
+The twin is also made outside the line, by the run, when the informal step accepts a **disproof** of the problem's claim
+([informal.md](informal.md#a-disproof-the-work-turns-to-the-negation)): the same `createTwin`, recorded the same way
+(`recordTwinWork`, a `twin_work` node of the problem), so that M2, when the run has it, takes that twin up in `beforeProvers`
+(it reads the problem's `twin_work` node in a fresh run as in a resumed one) instead of making a second one. `disproofTwin`
+(`twin.ts`) reads the journal for the one choice that follows: the twin of an accepted disproof whose edge Lean checked is the
+claim M12's blueprints decompose. `twinWorkOf`, `informalDisproof` and the `TwinWork` shape are in `twin.ts` too.
+
 ## Labels, nogoods and the value of a lemma
 
 `Atms(state, {level?, maxEnvironments?, maxSize?}).refresh()` gives the "proved modulo" labels of the
@@ -404,7 +411,7 @@ hook reads it back:
 
 | Node | Written | Holds |
 |---|---|---|
-| `twin_work` | when the twin is made, and updated when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked, how the side ended (`pending` until it does) and its tries |
+| `twin_work` | when the twin is made (by the line, or by the run after an informal disproof), and updated when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked, how the side ended (`pending` until it does) and its tries |
 | `alias` | when a short name is first given to a claim or edge | the problem, the id and the name: a name quoted in a prompt stays valid, and is not given to another claim |
 | `derivation_intent` | before a composed proof is submitted | what the `derivation` node will say, without the verdict |
 

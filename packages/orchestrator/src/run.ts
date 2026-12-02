@@ -97,7 +97,7 @@ import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
 import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
 import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
-import { checkInformalFirst, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
+import { checkInformalFirst, ensureDisproofTwin, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
 import type { TestLemmas } from "@seshat/induction";
 import { ClaimBenches, type PendingResult } from "./validate.ts";
 
@@ -1865,6 +1865,25 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
         } catch (error) {
           if (turn?.ended !== undefined && isTurnEnded(error)) return undefined;
           if (!controller.signal.aborted) log(`${entry.fullName}: the informal proof failed and was left out: ${messageOf(error)}`);
+        }
+      }
+
+      // An accepted informal disproof turns the problem's work to the negation of its claim: M2's twin, made and checked once, recorded as M2 records it
+      // (documentation/informal.md, "A disproof"). A problem without one is left as it was. A failure is logged and leaves the work on the claim.
+      if (config.informalFirst !== undefined && !adopted && memory !== undefined && benches !== undefined) {
+        const lineBenches = benches;
+        try {
+          await ensureDisproofTwin({
+            memory,
+            validate: (request) => lineBenches.validate(request, { actor: "orchestrator", signal: controller.signal, problem: { problemId: entry.id, claimId, workbench } }),
+            header: problem.sketch.prefix,
+            claimId,
+            problemId: entry.id,
+            log: (text) => log(`${entry.fullName}: ${text}`),
+          });
+        } catch (error) {
+          if (turn?.ended !== undefined && isTurnEnded(error)) return undefined;
+          if (!controller.signal.aborted) log(`${entry.fullName}: the negation of the claim could not be made after the informal disproof: ${messageOf(error)}`);
         }
       }
 

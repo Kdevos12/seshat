@@ -1,3 +1,4 @@
+import { INFORMAL_PROOF_KIND, informalProofOfNodes, type MemoryStore } from "@seshat/memory";
 import { proveWithModel, type ModelAttemptOptions } from "./attempt.ts";
 import { checkEdge, type EdgeCheckOptions } from "./edge-check.ts";
 import type { GraphState, Level } from "./state.ts";
@@ -24,6 +25,66 @@ export async function createTwin(o: EdgeCheckOptions, claimId: string): Promise<
   const variant = await createVariant(o.memory, { from: claimId, relation: "negation", ...(o.header !== undefined ? { header: o.header } : {}) });
   const check = await checkEdge(o, variant.edge.edgeId);
   return { claimId, negationId: variant.claimId, edgeId: variant.edge.edgeId, checked: check.checked };
+}
+
+/** How a twin's refutation side ended: which side settled, or `exhausted`, `stopped`, `error`, or `idle` when it never ran. */
+export type TwinEnd = "proof" | "refutation" | "exhausted" | "stopped" | "error" | "idle";
+
+/** The node kind in which a problem's twin is kept while the problem is worked on (documentation/graph.md, "Resuming"). */
+export const TWIN_WORK_KIND = "twin_work";
+
+/**
+ * The shape of the data of a `twin_work` node, recorded when the twin is created and kept up to
+ * date: a resumed run finds the twin as it was, and the refutation side as far as it got.
+ */
+export interface TwinWork {
+  problemId: string;
+  negationId: string;
+  edgeId: string;
+  checked: boolean;
+  /** How the refutation side ended, or `pending` while it has not. */
+  end: TwinEnd | "pending";
+  /** Model calls the side has made. */
+  tries: number;
+}
+
+export function isTwinWork(data: unknown): data is TwinWork {
+  const d = data as Partial<TwinWork> | null;
+  return typeof d === "object" && d !== null && typeof d.problemId === "string" && typeof d.negationId === "string" && typeof d.edgeId === "string" && typeof d.checked === "boolean" && typeof d.end === "string";
+}
+
+/** The nodes of one kind on the problem's claim, as the memory or a projection gives them. */
+export type ClaimNodes = (kind: string) => ReadonlyArray<{ nodeId?: string; node_id?: string; data: unknown }>;
+
+/** The newest `twin_work` node of a problem: the twin made for it, by line M2 or after an informal disproof. */
+export function twinWorkOf(nodes: ClaimNodes, problemId: string): { nodeId: string; data: TwinWork } | undefined {
+  const node = nodes(TWIN_WORK_KIND).findLast((n) => isTwinWork(n.data) && n.data.problemId === problemId);
+  const nodeId = node?.nodeId ?? node?.node_id;
+  return node === undefined || nodeId === undefined ? undefined : { nodeId, data: node.data as TwinWork };
+}
+
+/** Records a problem's twin as a `twin_work` node, its refutation side `pending`, at once: a resumed run finds it and does not make it again. */
+export function recordTwinWork(memory: MemoryStore, problemId: string, twin: Twin): string {
+  const record: TwinWork = { problemId, negationId: twin.negationId, edgeId: twin.edgeId, checked: twin.checked, end: "pending", tries: 0 };
+  return memory.recordNode({ kind: TWIN_WORK_KIND, claimId: twin.claimId, data: { ...record } }).nodeId;
+}
+
+/** Whether the problem's newest informal result (`informal_proof` node) is an accepted disproof: an argument, not checked by Lean, that its claim is false. */
+export function informalDisproof(nodes: ClaimNodes, problemId: string): boolean {
+  const own = nodes(INFORMAL_PROOF_KIND).filter((n) => (n.data as { problemId?: unknown } | null)?.problemId === problemId);
+  const found = informalProofOfNodes(own, () => undefined);
+  return found?.accepted === true && found.direction === "disproof";
+}
+
+/**
+ * The negation a problem's work turns to (the one place that chooses it, documentation/informal.md): the twin of the problem's claim when the
+ * informal step accepted a disproof and Lean checked the twin's `negation_of` edge, so that a proof of the negation refutes the claim by propagation.
+ * Undefined otherwise: the problem's work stays on its claim. It reads the journal and changes nothing; a status changes only through `validate`.
+ */
+export function disproofTwin(nodes: ClaimNodes, problemId: string): TwinWork | undefined {
+  if (!informalDisproof(nodes, problemId)) return undefined;
+  const twin = twinWorkOf(nodes, problemId)?.data;
+  return twin?.checked === true ? twin : undefined;
 }
 
 export type TwinSide = "proof" | "refutation";

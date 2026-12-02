@@ -1,4 +1,5 @@
 import { type BlobStore, type Journal, type Json, newId, type Projection } from "@seshat/core";
+import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recordTwinWork, twinWorkOf } from "@seshat/graph";
 import { JsonAnswerError, type Llm } from "@seshat/lines";
 import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
 
@@ -353,8 +354,44 @@ export function hasInformalProof(p: Projection, claimId: string, problemId: stri
   return p.nodes(INFORMAL_PROOF_KIND, claimId).some((node) => (node.data as { problemId?: unknown }).problemId === problemId);
 }
 
-/** The section of the outer prover's first briefing: the accepted informal proof, marked as not checked by Lean. Empty when none was accepted. */
-export function informalBriefing(p: Projection, blobs: BlobStore, claimId: string): Array<{ title: string; text: string }> {
+/**
+ * After an accepted informal disproof, the problem's work turns to the negation of its claim (documentation/informal.md, "A disproof"): the twin of
+ * line M2 (`createTwin`: the negation as a claim of its own, linked by a `negation_of` edge whose link lemma Lean checks), recorded as M2 records it
+ * (`twin_work`), so that M2, when the run has it, takes it up, a resumed run finds it and nothing makes it twice. Once per problem, from the journal:
+ * a problem without an accepted disproof, or whose twin is recorded, is left alone. Returns the twin's negation claim, or undefined. No status
+ * changes here: a proof of the negation refutes the claim only through `validate`, the certifier and the propagation rule `negation_of/proved`.
+ */
+export async function ensureDisproofTwin(o: EdgeCheckOptions & { claimId: string; problemId: string }): Promise<string | undefined> {
+  const nodes = (kind: string) => o.memory.nodes(kind, { claimId: o.claimId });
+  if (!informalDisproof(nodes, o.problemId)) return undefined;
+  const known = twinWorkOf(nodes, o.problemId);
+  if (known !== undefined) return known.data.negationId;
+  const twin = await createTwin(o, o.claimId);
+  recordTwinWork(o.memory, o.problemId, twin);
+  o.log?.(`the informal step found the statement likely false: its negation is claim ${twin.negationId}, whose negation_of edge is ${twin.checked ? "lean_checked" : "not checked"}`);
+  return twin.negationId;
+}
+
+/**
+ * The section of the outer prover's first briefing: the accepted informal proof, marked as not checked by Lean. Empty when none was accepted. After
+ * an accepted disproof whose twin Lean linked (`disproofTwin`), it says that the statement is likely false and names the negation as what to prove.
+ */
+export function informalBriefing(p: Projection, blobs: BlobStore, claimId: string, problemId?: string): Array<{ title: string; text: string }> {
   const section = informalSection(informalProofOfNodes(p.nodes(INFORMAL_PROOF_KIND, claimId), (hash) => blobs.get(hash)));
-  return section === undefined ? [] : [section];
+  if (section === undefined) return [];
+  const twin = problemId === undefined ? undefined : disproofTwin((kind) => p.nodes(kind, claimId), problemId);
+  const negation = twin === undefined ? undefined : p.claim(twin.negationId)?.statement;
+  if (twin === undefined || negation === undefined) return [section];
+  return [
+    {
+      title: section.title,
+      text:
+        `${section.text}\n` +
+        "The informal step found this statement likely false. What to prove is its negation, the claim " +
+        `${twin.negationId}:\n${negation.trim()}\n` +
+        "Lean checked that it is the negation of this theorem, and the harness drafts its blueprints against it: a Lean proof of it, once the certifier " +
+        "replays it, refutes this theorem. A proof of this theorem would contradict the disproof: try one only if you find the disproof wrong (check its " +
+        "computations), and say in your notes what you found.",
+    },
+  ];
 }

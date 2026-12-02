@@ -337,7 +337,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
       // A person's sketch (`harness solve --sketch`) is in the first briefing only: "A sketch from NAME", screened and as data.
       const sketch = session === 1 ? sketchBriefing(journal.projection, workbench.claimId) : [];
       // An informal proof that the verifier accepted (`RunConfig.informalFirst`), in the first briefing only, marked as not checked by Lean.
-      const informal = session === 1 ? informalBriefing(journal.projection, o.blobs, workbench.claimId) : [];
+      const informal = session === 1 ? informalBriefing(journal.projection, o.blobs, workbench.claimId, workbench.problemId) : [];
       const sections = [...(opened?.sections ?? []), ...(o.firstCases !== undefined && session === 1 ? [o.firstCases] : []), ...(o.cards !== undefined && session === 1 ? o.cards.sections : []), ...sketch, ...informal, ...(pageSection !== undefined ? [pageSection] : []), ...team];
       const veto = teamVeto(journal.projection, workbench.claimId);
       // The card is made now, from the journal as the session finds it: after the lines' `beforeSession` and the previous session's records.

@@ -4,7 +4,7 @@ import { Atms } from "./atms.ts";
 import { completeDerivations, realize, revokeUnsupported } from "./realize.ts";
 import { graphQuery, parseGraphQuery, renderSubgraph, ShortIds } from "./query.ts";
 import { DERIVATION_KIND, type DerivationRecord, GraphState } from "./state.ts";
-import { createTwin, runTwin, type Twin, twinSettled } from "./twin.ts";
+import { createTwin, recordTwinWork, runTwin, type Twin, type TwinEnd, twinSettled, twinWorkOf } from "./twin.ts";
 
 /** The node kind in which the line records the twin of a problem's claim (documentation/graph.md). */
 export const TWIN_KIND = "twin";
@@ -19,26 +19,8 @@ export interface TwinRecord {
   /** Whether the `negation_of` edge is `lean_checked`. */
   checked: boolean;
   /** How the refutation side ended: which side settled, or `exhausted`, `stopped`, `error`, or `idle` when it never ran. */
-  end: "proof" | "refutation" | "exhausted" | "stopped" | "error" | "idle";
+  end: TwinEnd;
   /** Model calls it made. */
-  tries: number;
-}
-
-/** The node kind in which the line keeps a problem's twin while it works on it (documentation/graph.md). */
-export const TWIN_WORK_KIND = "twin_work";
-
-/**
- * The shape of the data of a `twin_work` node, recorded when the twin is created and kept up to
- * date: a resumed run finds the twin as it was, and the refutation side as far as it got.
- */
-export interface TwinWork {
-  problemId: string;
-  negationId: string;
-  edgeId: string;
-  checked: boolean;
-  /** How the refutation side ended, or `pending` while it has not. */
-  end: TwinRecord["end"] | "pending";
-  /** Model calls the side has made. */
   tries: number;
 }
 
@@ -99,11 +81,6 @@ interface Work {
   sideBefore?: { end: TwinRecord["end"]; tries: number };
   tried: Set<string>;
   composed: number;
-}
-
-function isTwinWork(data: unknown): data is TwinWork {
-  const d = data as Partial<TwinWork> | null;
-  return typeof d === "object" && d !== null && typeof d.problemId === "string" && typeof d.negationId === "string" && typeof d.edgeId === "string" && typeof d.checked === "boolean" && typeof d.end === "string";
 }
 
 /**
@@ -186,9 +163,8 @@ export function createM2Line(): Line {
   async function begin(problem: ProblemContext, held?: ResumedProblem): Promise<void> {
     const s = settings(problem.options);
     const recorded = held !== undefined;
-    const twinNode = recorded
-      ? problem.memory.nodes(TWIN_WORK_KIND, { claimId: problem.claimId }).findLast((node) => isTwinWork(node.data) && node.data.problemId === problem.problemId)
-      : undefined;
+    // The twin the journal holds for the problem: made by this line before a cut, or by the run after an informal disproof (documentation/informal.md), which this line takes up.
+    const twinNode = twinWorkOf((kind) => problem.memory.nodes(kind, { claimId: problem.claimId }), problem.problemId);
     // A problem that was settled before this line began, and whose provers never ran (an earlier line settled it), is
     // as a run that was not cut leaves it: this line does nothing for it.
     // (A composed proof that Lean answered for just before the process ended is still recorded as one.)
@@ -221,7 +197,7 @@ export function createM2Line(): Line {
     works.set(keyOf(problem), work);
     const check = { memory: problem.memory, validate: problem.validate, header: work.header, log: problem.log };
 
-    if (twinNode !== undefined && isTwinWork(twinNode.data)) {
+    if (twinNode !== undefined) {
       const known = twinNode.data;
       work.twin = { claimId: problem.claimId, negationId: known.negationId, edgeId: known.edgeId, checked: known.checked };
       work.twinNodeId = twinNode.nodeId;
@@ -232,8 +208,7 @@ export function createM2Line(): Line {
         work.twin = await createTwin(check, problem.claimId);
         problem.log(`twin: the negation is claim ${work.shorts.shorten(work.twin.negationId)}, its edge is ${work.twin.checked ? "lean_checked" : "not checked"}`);
         // At once, so that a resumed run finds the twin as it was and does not make or check it again.
-        const record: TwinWork = { problemId: problem.problemId, negationId: work.twin.negationId, edgeId: work.twin.edgeId, checked: work.twin.checked, end: "pending", tries: 0 };
-        work.twinNodeId = problem.memory.recordNode({ kind: TWIN_WORK_KIND, claimId: problem.claimId, data: { ...record } }).nodeId;
+        work.twinNodeId = recordTwinWork(problem.memory, problem.problemId, work.twin);
       });
     }
     await soft(problem, "propagation", () => propagate(problem, work, s));

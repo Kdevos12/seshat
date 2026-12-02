@@ -2,7 +2,7 @@ import {
   HOLE_FALSE_VERDICT, HOLE_WAITING_REASON, HOLE_VERDICT_KIND, type HoleTooHardReason, type HoleVerdict, hash32, leanTextProblems, lockedNames, lockedStatements, readDeclarationHead, seeded, sha256Hex, splitCommands, statementIdV0, SUSPECT_FALSE_KIND,
 } from "@seshat/core";
 import {
-  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize,
+  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, disproofTwin, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize,
 } from "@seshat/graph";
 import { LeanMeta } from "@seshat/lean-meta";
 import { frozenLemmas, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, quotedSketch, sketchOfNodes } from "@seshat/memory";
@@ -244,6 +244,20 @@ function allSketchRecords(problem: ProblemContext): Array<{ nodeId: string; reco
 /** The sketches the scheduler works from: a draft that was not kept is left out, so that it is never registered, revised or counted. */
 const sketchRecords = (problem: ProblemContext): Array<{ nodeId: string; record: SketchRecord }> => allSketchRecords(problem).filter(({ record }) => record.discarded !== true);
 
+/**
+ * The claim the problem's own blueprints decompose (the one place M12 chooses it): the problem's claim, or its negation when the informal step accepted a
+ * disproof and Lean checked the twin's `negation_of` edge (`disproofTwin`, documentation/informal.md). Then the draft, the refinement rounds and the
+ * proof numbers work on the negation, on its own small file; the outer prover's sketches, repairs and frozen links stay with the problem's claim and
+ * are not taken as blueprints of it. A proof of the negation refutes the claim only through `validate`, the certifier and the propagation.
+ */
+const rootOf = (problem: ProblemContext): string => disproofTwin((kind) => problem.memory.nodes(kind, { claimId: problem.claimId }), problem.problemId)?.negationId ?? problem.claimId;
+
+/** The file a blueprint of the root is checked on: the root's own small file when it is not the problem's claim (`ProblemContext.checkSketch` with `claimId`). */
+const rootFile = (problem: ProblemContext): { claimId: string } | undefined => {
+  const root = rootOf(problem);
+  return root === problem.claimId ? undefined : { claimId: root };
+};
+
 /** The sketches of the problem's own claim: a hole's local redraft (DP7, `redraftOf`) left out. */
 const ownSketchRecords = (problem: ProblemContext): Array<{ nodeId: string; record: SketchRecord }> => sketchRecords(problem).filter(({ record }) => record.redraftOf === undefined);
 
@@ -266,10 +280,11 @@ const edgeChecked = (problem: ProblemContext, record: SketchRecord): boolean => 
 function nestingOf(problem: ProblemContext, claimId: string): number {
   const records = sketchRecords(problem).filter(({ record }) => record.healthy && record.registered);
   let depth = 0;
-  for (let id = claimId; id !== problem.claimId; depth++) {
+  const root = rootOf(problem);
+  for (let id = claimId; id !== root; depth++) {
     const record = records.find(({ record }) => record.holes.includes(id))?.record;
     if (record === undefined || depth > records.length) return Number.POSITIVE_INFINITY;
-    id = record.redraftOf ?? problem.claimId;
+    id = record.redraftOf ?? root;
   }
   return depth;
 }
@@ -528,7 +543,7 @@ export function createM12Line(): Line {
   async function registerAll(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
     for (const { nodeId, record } of sketchRecords(problem)) {
       if (record.registered) continue;
-      const parentId = record.redraftOf ?? problem.claimId;
+      const parentId = record.redraftOf ?? rootOf(problem);
       const parent = problem.memory.claim(parentId);
       const header = record.redraftOf === undefined ? work.header : (parent?.header ?? work.header);
       const stored = problem.memory.blobs.get(record.submission);
@@ -720,7 +735,7 @@ export function createM12Line(): Line {
     if (problem.memory.nodes(REFINE_STOP_KIND, { claimId: problem.claimId }).some((n) => asRecord<RefineStopRecord>(n.data).problemId === problem.problemId)) return false;
     const rounds = sketchRecords(problem).filter(({ record }) => isRefinement(record)).length;
     if (rounds >= s.maxRefinements) return false;
-    const target = problem.memory.claim(problem.claimId);
+    const target = problem.memory.claim(rootOf(problem));
     if (target === undefined || accepted(target.status)) return false;
     const base = refineBase(problem);
     const stored = base === undefined ? undefined : problem.memory.blobs.get(base.record.submission);
@@ -759,7 +774,8 @@ export function createM12Line(): Line {
     const cut = dropHeaderImports(answer.written.aux, work.header);
     const answered = { aux: cut.aux, proof: answer.written.proof };
     const reading = readSketch(answered, { ...readOptions(s, target.statement), depths: baseDepths(problem, base.record, submission) });
-    const report = reading.holes.length === 0 ? undefined : await problem.checkSketch(answered);
+    const file = rootFile(problem);
+    const report = reading.holes.length === 0 ? undefined : await (file === undefined ? problem.checkSketch(answered) : problem.checkSketch(answered, file));
     const record = sketchRecordOf(problem, s, attemptId, answered, reading, report, extra);
     problem.memory.recordNode({ kind: SKETCH_KIND, claimId: problem.claimId, data: { ...record } });
     problem.log(`refinement round ${round} (case ${base.case}): ${describeBlueprint(record)}`);
@@ -823,7 +839,8 @@ export function createM12Line(): Line {
     const battery = closeSorries === undefined || on === undefined ? closeSorries : (submission: Parameters<typeof closeSorries>[0], report: Parameters<typeof closeSorries>[1]) => closeSorries(submission, report, on);
     // The DEFS region (VL5a) is the head of the AUX region: the lifted lemmas follow it.
     const written = { aux: defs.trim() === "" ? "" : defs.trim(), proof };
-    const extra: Partial<SketchRecord> = { planner: true, fromInformal: true, ...(claimId !== undefined ? { redraftOf: claimId } : {}) };
+    // A draft of the root (the negation, after an informal disproof) is on the root's file and is the problem's own blueprint, not a hole's redraft.
+    const extra: Partial<SketchRecord> = { planner: true, fromInformal: true, ...(claimId !== undefined && claimId !== rootOf(problem) ? { redraftOf: claimId } : {}) };
     const steps = haveSteps(proof).length;
     const refused = (why: string, report?: Parameters<typeof sketchRecordOf>[5]): Draft => ({
       record: sketchRecordOf(problem, s, attemptId, written, { holes: [], others: [], problem: why }, report, extra), holes: Number.MAX_SAFE_INTEGER, steps,
@@ -870,11 +887,13 @@ export function createM12Line(): Line {
     if (!(hole === undefined ? s.fromInformal : s.redraftDepth > 0) || !s.blueprints || !s.subgoals || problem.checkSketch === undefined) return "none";
     if (problem.signal.aborted || problem.budget.exhausted) return "none";
     if (hole === undefined ? allSketchRecords(problem).length > 0 : allSketchRecords(problem).some(({ record }) => record.redraftOf === hole)) return "none";
-    const target = problem.memory.claim(hole ?? problem.claimId);
+    const root = rootOf(problem);
+    const target = problem.memory.claim(hole ?? root);
     if (target === undefined || accepted(target.status)) return "none";
-    const informal = hole === undefined
-      ? informalSection(informalProofOfNodes(problem.memory.nodes(INFORMAL_PROOF_KIND, { claimId: problem.claimId }), (hash) => problem.memory.blobs.get(hash)))
-      : holeStepSection(stepOf(problem, hole));
+    const found = hole === undefined ? informalProofOfNodes(problem.memory.nodes(INFORMAL_PROOF_KIND, { claimId: problem.claimId }), (hash) => problem.memory.blobs.get(hash)) : undefined;
+    // A disproof guides a draft of the negation only: with no checked twin the claim is not drafted from an argument that it is false.
+    if (found?.direction === "disproof" && root === problem.claimId) return "none";
+    const informal = hole === undefined ? informalSection(found) : holeStepSection(stepOf(problem, hole));
     if (informal === undefined) return "none";
     const name = hole === undefined ? undefined : (holeInfo(problem, hole, true)?.name ?? "aux_lemma");
     const what = name === undefined ? "the draft blueprint from the informal proof" : `the local redraft of ${name}`;
@@ -887,7 +906,7 @@ export function createM12Line(): Line {
       const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}), ...(s.localDefs ? { defs: true } : {}) }), s.localDefs ? ["proof", "defs"] : ["proof"], depth);
       // A hole's redraft is named by the hole's name and the end of its claim id: two holes of one name (in two blueprints) have two ids, the same on a resume.
       const attemptId = `${hole === undefined ? "planner_draft" : `${name}@${hole.slice(-6)}:draft`}${s.drafts > 1 ? `_${k}` : ""}`;
-      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole, answer.written.defs));
+      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole ?? rootFile(problem)?.claimId, answer.written.defs));
       else if ("skip" in answer) [stopped, skipped] = [`skipped by the budget gate: ${answer.skip}`, true];
       else if ("failed" in answer) stopped = clip(answer.failed, 160);
       else if ("stopped" in answer) return "none";
@@ -959,7 +978,8 @@ export function createM12Line(): Line {
    * per problem. A repair that cannot be made is a line in the log and nothing else; nothing here sets a status.
    */
   async function repair(problem: ProblemContext, s: Settings, attempt: FinishedAttempt): Promise<void> {
-    if (!s.blueprints || !s.repair || problem.checkSketch === undefined) return;
+    // The outer prover's file states the problem's claim: once the work has turned to its negation, its repairs are no blueprint of it.
+    if (!s.blueprints || !s.repair || problem.checkSketch === undefined || rootFile(problem) !== undefined) return;
     const report = attempt.report;
     // A refusal before Lean, a timeout and an unreachable Lean have no errors to cut.
     if (report === undefined || attempt.submission === undefined || report.leanStatus === undefined || report.leanStatus === "timeout" || report.leanStatus === "server_error") return;
@@ -1042,7 +1062,8 @@ export function createM12Line(): Line {
 
   /** The proved holes of the current blueprint move into the locked prefix: `lemma name statement := by proof`, with the helper lemmas its proof carries. */
   async function freezeProved(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
-    if (!s.freeze || !s.blueprints) return;
+    // Frozen links are lemmas of the outer prover's file: a blueprint of the negation (`rootOf`) is not locked into it.
+    if (!s.freeze || !s.blueprints || rootFile(problem) !== undefined) return;
     await freezeDefs(problem, work, s);
     const current = ownSketchRecords(problem).filter(({ record }) => record.blueprint === true && record.healthy && record.registered).at(-1)?.record;
     if (current === undefined) return;
@@ -1121,7 +1142,7 @@ export function createM12Line(): Line {
    * proves it through `validate`.
    */
   async function personSketch(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
-    if (!s.subgoals || problem.checkSketch === undefined || allSketchRecords(problem).length > 0) return;
+    if (!s.subgoals || problem.checkSketch === undefined || allSketchRecords(problem).length > 0 || rootFile(problem) !== undefined) return;
     const given = problem.memory
       .nodes(LEAN_SKETCH_KIND, { claimId: problem.claimId })
       .map((node) => asRecord<LeanSketchRecord>(node.data))
@@ -1167,9 +1188,10 @@ export function createM12Line(): Line {
     // Proof numbers over the decompositions: the leaf that advances the problem most for its price goes first.
     const claims = new Map<string, PnClaim>();
     const groups: PnGroup[] = [];
+    const root = rootOf(problem);
     for (const { record } of sketchRecords(problem)) {
       if (!record.healthy || !record.registered) continue;
-      groups.push({ parent: record.redraftOf ?? problem.claimId, parts: record.holes });
+      groups.push({ parent: record.redraftOf ?? root, parts: record.holes });
       for (const id of record.holes) {
         const claim = problem.memory.claim(id);
         const task = ready.find((t) => t.claimId === id);
@@ -1179,11 +1201,11 @@ export function createM12Line(): Line {
         claims.set(id, { id, ...(accepted(claim?.status) ? { settled: true } : claim?.status === "refuted" ? { dead: true } : price !== undefined ? { prove: price, ...disprove } : {}) });
       }
     }
-    claims.set(problem.claimId, { id: problem.claimId });
-    const first = new ProofNumbers([...claims.values()], groups).mostProving(problem.claimId);
+    claims.set(root, { id: root });
+    const first = new ProofNumbers([...claims.values()], groups).mostProving(root);
     const clauses = ready.map((task): Clause & { task: TaskInfo } => {
       const value = task.claimId === undefined ? 0 : (() => {
-        const v = lemmaValue(labels, task.claimId, { targets: [problem.claimId] });
+        const v = lemmaValue(labels, task.claimId, { targets: [root] });
         return v.weight + 2 * v.bottleneckFor.length;
       })();
       const weight = task.claimId !== undefined && task.claimId === first ? 0 : taskWeight(prices.get(task.taskId) as number, value);
@@ -1488,7 +1510,7 @@ export function createM12Line(): Line {
       if (problem.signal.aborted) return { ended: "failed", reason: "the problem ended" };
       if (problem.budget.exhausted) return { ended: "failed", reason: "the problem's budget ran out" };
       const claim = problem.memory.claim(claimId);
-      const parent = problem.memory.claim(problem.claimId);
+      const parent = problem.memory.claim(rootOf(problem));
       const hole = sketchRecords(problem).flatMap(({ record }) => record.holes.map((id, k) => ({ id, name: record.names[k] ?? "aux_lemma" }))).find((h) => h.id === claimId);
       const name = hole?.name ?? "aux_lemma";
       const session = mine.length + 1;
@@ -1548,7 +1570,8 @@ export function createM12Line(): Line {
       afterAttempt: async (problem, attempt) => {
         const work = works.get(keyOf(problem));
         const s = settings(problem.options);
-        if (work === undefined || !s.subgoals || attempt.submission === undefined) return undefined;
+        // The outer prover's sketch is of the problem's claim: once the work has turned to its negation (`rootOf`), it is no blueprint of it.
+        if (work === undefined || !s.subgoals || attempt.submission === undefined || rootFile(problem) !== undefined) return undefined;
         // Only the record, which is cheap and has no Lean in it: the claims and the edge are made between sessions (`registerAll`).
         if (!sketchRecords(problem).some(({ record }) => record.attemptId === attempt.attemptId)) {
           const target = problem.memory.claim(problem.claimId)?.statement;
@@ -1611,6 +1634,12 @@ export function createM12Line(): Line {
       beforeSession: async (session) => {
         const work = works.get(keyOf(session));
         const s = settings(session.options);
+        // Once the work has turned to the negation, an outer session is stopped as soon as the graph refutes the claim (a proof of the negation, through `validate`).
+        if (work !== undefined && rootFile(session) !== undefined) {
+          work.state.sync();
+          const level = work.state.levelOf({ goal: "refuted", claim: session.claimId });
+          if (level !== undefined) return { stop: `the graph refutes the claim (${level}): its negation, which the informal disproof turned the work to, is proved` };
+        }
         if (work !== undefined && s.freeze && s.blueprints && s.subgoals) await soft(session, "freezing the proved holes", () => freezeProved(session, work, s));
         return undefined;
       },
@@ -1627,7 +1656,7 @@ export function createM12Line(): Line {
         const s = settings(session.options);
         if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || !check.report.holes) return undefined;
         const work = works.get(keyOf(session)) as Work;
-        await soft(session, "freezing the closed lemmas", () => freezeClosed(session, work, s, check));
+        if (rootFile(session) === undefined) await soft(session, "freezing the closed lemmas", () => freezeClosed(session, work, s, check));
         const reading = readSketch(check.submission, readOptions(s, session.memory.claim(session.claimId)?.statement));
         return { notice: blueprintNotice(reading, { refusedBeforeLean: check.report.leanStatus === undefined, errors: check.report.messages.filter((m) => m.severity === "error").length, editsOutsideRegions: check.report.editsOutsideRegions }) };
       },
@@ -1643,7 +1672,8 @@ export function createM12Line(): Line {
 
       briefing: async (session): Promise<Briefing | undefined> => {
         const work = works.get(keyOf(session));
-        if (work === undefined) return undefined;
+        // The blueprints of the negation (`rootOf`) are no lemmas of the outer prover's sketch: the informal section names the negation instead.
+        if (work === undefined || rootFile(session) !== undefined) return undefined;
         const source = memorySource(session.memory, () => work.header);
         const lines: string[] = [];
         const frozen: string[] = [];
