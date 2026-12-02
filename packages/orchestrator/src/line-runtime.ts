@@ -39,7 +39,7 @@ import { type Draw, type DrawItem, type DrawOptions, type MemoryStore, type Mode
 import { messageOf, type Registry, RegistryLeanChecker } from "@seshat/registry";
 import { isInterrupted } from "@seshat/lines";
 import { ladderDue, NO_PROGRESS, plannerRounds, progressed, type Progress, progressOf, type Rung, rungsOf, routingInfo, type TaskLedger, taskInfo, DEFAULT_FRACTIONS } from "@seshat/scheduler";
-import type { BudgetGate } from "./budget-gate.ts";
+import { type BudgetGate, reportImpasse } from "./budget-gate.ts";
 import type { Ledger } from "./budget.ts";
 import { problemDecide } from "./decide.ts";
 import { runChild } from "./child.ts";
@@ -448,6 +448,13 @@ export class ProblemLines {
           }
         : {}),
       log: (text) => o.log(`${this.p.problemId} [${id}] ${text}`),
+      // An impasse a line detects is journaled once per occurrence, and the policy table's action comes back (plan change IS0).
+      impasse: ({ occurrence, ...report }) =>
+        reportImpasse(o.journal, { problemId: this.p.problemId, ...report }, {
+          ...(o.human === true ? { human: true } : {}),
+          log: (text) => o.log(`${this.p.problemId} [${id}] ${text}`),
+          ...(occurrence !== undefined ? { occurrence } : {}),
+        }).action,
       signal: own,
       options: {
         ...entry.options,

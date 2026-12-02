@@ -209,6 +209,11 @@ export function namesUsed(text: string, names: readonly string[]): string[] {
   return names.filter((name) => mentions(text, [name]) !== undefined);
 }
 
+/** Whether a hole's statement is the target's again (the failure class `restates_target`): the same statement id, so it decomposes nothing. */
+export function restatesTarget(statement: string, target: string): boolean {
+  return statementIdV0(statement) === statementIdV0(target);
+}
+
 /**
  * The acceptance of a blueprint's dependency graph (CA9), after Lean checked the file: every name of a `uses` line is a hole of the
  * blueprint; no hole restates the target (the failure class `restates_target`); the graph has no cycle; and every hole reaches the
@@ -224,8 +229,7 @@ export function checkBlueprint(holes: readonly NamedHole[], mainProof: string, t
     }
   }
   if (target !== undefined) {
-    const id = statementIdV0(target);
-    const restating = holes.find((hole) => statementIdV0(hole.statement) === id);
+    const restating = holes.find((hole) => restatesTarget(hole.statement, target));
     if (restating !== undefined) return { problem: `the hole ${restating.name} states the target again, so it decomposes nothing`, failureClass: "restates_target" };
   }
   const cycle = findCycle(holes);

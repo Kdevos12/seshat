@@ -1,6 +1,8 @@
 import type {
   AttemptOutcome,
   ClaimStatus,
+  ImpasseAction,
+  ImpasseKind,
   Json,
   ProblemOutcome,
   RouteAction,
@@ -366,6 +368,21 @@ export interface ProblemContext {
    * hole session's is; its text is quoted data. Only M12 gets it, and only under `longProof`. Absent: off, and M12 does what it did.
    */
   externalHole?: ExternalHole;
+  /**
+   * Reports an impasse (plan change IS0, documentation/scheduler.md, "Impasses"): evidence that a path of the problem's work is dead. The orchestrator journals
+   * it once per occurrence (`impasse.detected`; `occurrence`, a line of the evidence, tells apart the impasses of one kind that repeat on one claim) and returns
+   * the action the policy table gives it, the one already recorded when the journal holds the occurrence. It changes no claim. Absent in a context an older
+   * caller builds: the line takes the table's action and nothing is journaled.
+   */
+  impasse?: (report: LineImpasse) => ImpasseAction;
+}
+
+/** What a line reports of an impasse (`ProblemContext.impasse`): the claim it is about when it is one, its kind and what was seen. */
+export interface LineImpasse {
+  claimId?: string;
+  kind: ImpasseKind;
+  evidence: readonly string[];
+  occurrence?: string;
 }
 
 /** The external coding agent as M12 sees it (plan change EA3). */

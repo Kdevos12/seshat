@@ -1,5 +1,6 @@
 import { collapseWhitespace, hasHoles, maskCommentsAndStrings, prepareSketch, readDeclarationHead, SKETCH_POLICY, splitCommands, splitStatement, structuralCheck, type Submission, type ValidationReport } from "@seshat/core";
 import { parseSignature } from "@seshat/graph";
+import { restatesTarget } from "./holes.ts";
 
 /**
  * Lifting the steps of a proof into lemmas (plan change DP1, DP2): a proof that states its steps as `have h_k : T_k := by sorry` becomes a blueprint
@@ -96,6 +97,34 @@ export function restatedStep(proof: string, target: string): string | undefined 
   const first = haveSteps(proof)[0];
   if (first === undefined || !sorrySteps(proof).some((step) => step.start === first.start)) return undefined;
   return collapseWhitespace(proof.slice(first.typeFrom, first.typeTo)).trim() === want ? first.name : undefined;
+}
+
+/** The thresholds of the screen of an ill-posed hole (plan change IS3, M12's `illPosedHypotheses` and `illPosedChars`): 0 turns one off. */
+export interface IllPosedLimits {
+  /** A hole with at least this many explicit binders (the context `extract_goal` printed: variables, hypotheses, earlier steps) is ill-posed. */
+  hypotheses: number;
+  /** A hole whose statement has at least this many characters, whitespace collapsed, is ill-posed. */
+  chars: number;
+}
+
+/**
+ * Why a hole of a lifted draft is ill-posed (plan change IS3, VL1's class D), or undefined when it is not: it states its target again (`restatesTarget`, the
+ * blueprint's own `restates_target` test), or it carries too many hypotheses, or its statement is too long (run 7: 12 hypotheses in 326 characters, 32 in 784).
+ * Such a hole is screened before any session: M12 gives it none and sends it to its local redraft (DP7). A hole that is not in signature form is left to the
+ * reading of the blueprint, which refuses it.
+ */
+export function illPosedHole(statement: string, target: string, limits: IllPosedLimits): string | undefined {
+  if (restatesTarget(statement, target)) return "it states the target again";
+  let binders: number;
+  try {
+    binders = parseSignature(statement).args.length;
+  } catch {
+    return undefined;
+  }
+  if (limits.hypotheses > 0 && binders >= limits.hypotheses) return `it has ${binders} hypotheses (at least ${limits.hypotheses})`;
+  const chars = collapseWhitespace(statement).trim().length;
+  if (limits.chars > 0 && chars >= limits.chars) return `its statement has ${chars} characters (at least ${limits.chars})`;
+  return undefined;
 }
 
 /**

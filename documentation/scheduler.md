@@ -315,6 +315,33 @@ Plan Task 73, Rulings 44 and 46. With `longProof` (its key `depth`, default 1, a
 
 Not run against a real Lean or model. `long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole the model calls too hard is redrafted into two holes on its claim, which are proved, and the hole and then the target become `computed` through composed proofs that `validate` accepted; depth 0 and no `longProof` give the refinement round as before; depth 1 does not redraft a hole of a redraft and depth 2 does; a session stopped for the money gets no redraft; a redraft Lean refuses, and one whose link lemma Lean refuses, leave the hole to the round (case b); a gate that skips is asked once and no call is made. Without `longProof` (and in `v1` and `v2`) `redraftDepth` is 0 and nothing here runs.
 
+## An ill-posed hole is screened at the lift (plan change IS3)
+
+Ruling 49. VL1's class D on run 7 was three holes that could only waste sessions: one was the theorem again, two carried the earlier steps as hypotheses (12
+hypotheses in 326 characters, 32 in 784). Every hole of a lifted draft (the draft from the informal proof, and a hole's local redraft: `makeDraft`) passes a
+screen before any session, `illPosedHole` in `lift.ts`: a hole is **ill-posed** when it states its target again (`restatesTarget` in `holes.ts`, the same
+statement-id test as the blueprint's own `restates_target`), when it has at least `illPosedHypotheses` explicit binders (default 12: the variables, hypotheses
+and earlier steps `extract_goal` printed), or when its statement, whitespace collapsed, has at least `illPosedChars` characters (default 300). The draft's record
+lists them (`illPosed`, name and reason), and the drafts of DP3 rank a draft with fewer ill-posed holes first, after health. An ill-posed hole is an
+`ill_posed_hole` impasse ([Impasses](#impasses)), journaled once on its claim when the blueprint is registered, with the action of the policy table (`redraft`):
+
+- **No session.** `ensureTasks` gives it no task, so it gets no pre-flight, no session and no model call of its own.
+- **Its local redraft at once (DP7).** It is due its redraft in the same `schedule` step, whatever its verdicts (it has none), before the sessions of its
+  siblings and before any refinement round, when DP7 reaches it (`redraftDepth` at least its nesting). The redraft is a **second result**: its record has
+  `again`, and an ill-posed hole of it is not redrafted again.
+- **Held otherwise.** An ill-posed hole that may not be redrafted (DP7 off, past its depth, or a hole of a second result) keeps no session and counts as failed:
+  the refinement round (case b) hears that it is ill-posed and why, and the outer provers go on. The impasse's evidence says which of the two it was.
+- **A hole that states its target again.** Such a hole cannot be a claim of its own (it would decompose its target into itself), so the draft is refused before
+  the lift as it was (`restatedStep`, the first step left to `sorry` is the theorem's conclusion) or by the reading (`restates_target`), with the failure class
+  `restates_target`. When the kept draft is refused so, the impasse is on its target (the problem's claim, or the hole being redrafted), and the target is
+  **drafted once more** at once, one planner call told why (`draftPrompt`'s `refused`), recorded as a second result (`again`, attempt `…_again`); a second such
+  refusal goes to the refinement round as before. A resumed run reads this from the records (`draftAgainDue`).
+
+The screen reads statements only, never decides a status, and a proof run whose holes pass it is what it was. Not run against a real Lean or model.
+`long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole past the hypotheses threshold gets no task and is redrafted at once, and the
+redraft's own ill-posed hole is neither redrafted nor worked; a statement past the character threshold with DP7 off counts as failed for the refinement round; a
+first step that is the theorem is drafted once more, and a second such draft goes to the round; with the thresholds off, or under them, nothing changes.
+
 ## Suspicion has a price (plan change VL4)
 
 Plan Task 74, Ruling 46. M12's option `suspectFirst` (default false; `longProof` sets it where M12 has `blueprints`, a value the person gave staying).
@@ -448,12 +475,13 @@ setup; and with the setting present but nothing handed over the requests and the
 | `freeze` | false | frozen links: proved holes and accepted `aux_` lemmas move into a locked prefix shown by statement only (blueprints only; LP3, DP5; `longProof.freeze` sets it) |
 | `fromInformal` | false | the first blueprint is a `have` sketch drafted from the accepted informal proof and lifted by Lean (blueprints only; LP2, DP1; `longProof` sets it) |
 | `redraftDepth` | 0 | the local redraft: a hole that ended `too_hard` (not for the budget) is drafted again as a blueprint on its claim, nested at most this deep; 0 is off (blueprints only; DP7; `longProof.depth` sets it, default 1) |
+| `illPosedHypotheses`, `illPosedChars` | 12, 300 | the screen of an ill-posed hole at the lift: a hole of a lifted draft with at least this many hypotheses (explicit binders), or a statement of at least this many characters, gets no session and goes to its local redraft, once; 0 turns a threshold off (blueprints only; [IS3](#an-ill-posed-hole-is-screened-at-the-lift-plan-change-is3)) |
 | `suspectFirst` | false | a hole with a `suspect_false` node is priced low to disprove, the ready holes' pre-flights run before the choice, and a suspect hole gets its local redraft before any further paid session (blueprints only; VL4; `longProof` sets it) |
 | `kernelDecide` | false | the pre-flight's battery may use `decide +kernel`, first and alone on a chunk of a range (VL9; `longProof` and a Lean sketch set it) |
 | `localDefs` | false | the draft (and a hole's redraft) may declare definitions in a DEFS region, screened before Lean; each hole naming one carries it; with `freeze` the draft's are locked once checked (`fromInformal` or `redraftDepth`; VL5a; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 
-What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`; for a person's Lean sketch `human`, `by` and `file`, VL6), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),
+What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`; for a lifted draft whose screen found ill-posed holes `illPosed`, and for a second result `again`, IS3; for a person's Lean sketch `human`, `by` and `file`, VL6), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),
 `m12_subsumption`, `m12_preflight`, `m12_refine_stop` (a planner call that failed), `hole_verdict`, `suspect_false`. All are facts, none a status, none learned.
 
 ## Inner provers and tasks (PC4 item 1)
@@ -580,6 +608,9 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
 - **One record.** `impasse.detected` `{ problemId, claimId?, kind, evidence, action }` ([journal.md](journal.md)), written by the orchestrator only. `kind` is one of `false_target`, `self_check`, `ill_posed_hole`, `oscillation`, `refused_checks`, `plateau`, `missing_library`, `gate_override`, `fidelity`; `action` one of `redirect`, `redraft`, `stop_session`, `stop_problem`, `ask`. The projection keeps them in a table (`Projection.impasses`), and a line reads its problem's through the memory (`MemoryStore.impasses`).
 - **One table.** `IMPASSE_POLICY` (`@seshat/scheduler`, `gate.ts`, beside the budget gate's rule): `false_target` redirects, `self_check` and `ill_posed_hole` redraft, `oscillation`, `refused_checks` and `gate_override` stop the session, `plateau` and `missing_library` stop the problem's work, `fidelity` asks. Under consortium human mode ([human.md](human.md)) `ask` replaces the action of the two kinds that would end a problem's work, so the team says; an `ask` in a run without a person is a warning in the report and the digest, and the work goes on. Detectors only report; the table decides.
 - **One helper.** `reportImpasse` (orchestrator, `budget-gate.ts`) journals an occurrence (a problem, a kind and a claim) once and returns its action; when the journal holds it already (the same process, or the one a resumed run continues) it writes nothing and returns the recorded action with `fresh: false`, so a resumed run keeps to what was decided and does not act twice on it. A kind that repeats on one claim (`gate_override`) passes an `occurrence`, a line of the evidence that tells its records apart. The site that detected the impasse takes the action.
+- **From a line.** A line reports through `ProblemContext.impasse` (`@seshat/lines`), which the orchestrator gives as `reportImpasse` on the problem's journal and
+  which returns the action; a context an older caller builds has none, and the line then takes the table's action with nothing journaled. M12 reports its
+  ill-posed holes this way ([IS3](#an-ill-posed-hole-is-screened-at-the-lift-plan-change-is3)).
 - **Where it shows.** `harness report` has a paragraph "Impasses" and the campaign digest a section of the same name ([campaign.md](campaign.md#the-digest)): the problem, the kind, the action, the first line of evidence.
 - **Trust.** An impasse is a scheduling decision, never a status: no action changes a claim; a status changes only through `validate`, and only the certifier's kernel replay makes `proved` or `refuted` ([trust.md](trust.md)).
 

@@ -117,6 +117,11 @@ export interface DraftInput {
   draft?: { k: number; of: number };
   /** The draft may declare definitions in a DEFS region before its steps (VL5a, M12's `localDefs`): the prompt says how, and the answer has `defs`. Absent: the prompt is what it always was. */
   defs?: boolean;
+  /**
+   * Why the draft before this one was refused, when it is made once more because one of its steps stated the theorem again (plan change IS3). Absent: the
+   * prompt is what it always was.
+   */
+  refused?: string;
 }
 
 /** The shape of a `have` sketch, as the draft is told it. */
@@ -150,6 +155,7 @@ export function draftPrompt(input: DraftInput): string {
     `Draft prompt ${defs ? DRAFT_DEFS_VERSION : DRAFT_VERSION}${input.draft !== undefined && input.draft.of > 1 ? ` (draft ${input.draft.k} of ${input.draft.of}, written independently of the others)` : ""}. You write the skeleton of a proof of one theorem in Lean 4 from an informal proof: its steps stated, each one still to be proved. You have no earlier conversation: everything you need is below.`,
     `The theorem to prove:\ntheorem target ${input.target.trim()}`,
     `${input.informal.title}. Lean decides what is true; if a step is wrong, state in its \`have\` what you believe is true instead.\n${input.informal.text}`,
+    ...(input.refused !== undefined ? [`An earlier draft of this theorem was refused: ${input.refused}. A step that states the theorem again proves nothing toward it: write steps that are each smaller than the theorem.`] : []),
     `The format of the skeleton:\n${format}`,
     ...(defs ? [`The DEFS region:\n${DEFS_FORMAT}`, 'Answer with JSON: {"defs": the DEFS region (empty when there is none), "proof": the PROOF region}.'] : ['Answer with JSON: {"proof": the PROOF region}.']),
   ].join("\n\n");

@@ -49,6 +49,17 @@ export interface SketchRecord {
   redraftOf?: string;
   /** A draft that was not kept (DP3, `longProof.drafts`): recorded as Lean said, never registered, and read by no consumer of the sketches but the audit. */
   discarded?: boolean;
+  /**
+   * The holes of a lifted draft that the screen found ill-posed (plan change IS3, `illPosedHole`), by name, with why: a hole that states the target again (the
+   * draft is then refused), or one with too many hypotheses or too long a statement (the draft is registered, and such a hole gets no session: it goes to its local
+   * redraft). Absent: none.
+   */
+  illPosed?: Array<{ name: string; reason: string }>;
+  /**
+   * A second result (plan change IS3): the local redraft of an ill-posed hole, or the draft made once more after a draft whose hole stated the target again. Its own
+   * ill-posed holes are not redrafted again: they get no session, and count as failed.
+   */
+  again?: boolean;
   refinedFrom?: string;
   round?: number;
   /** The repair pass's blueprint (CA13): the harness cut the failing blocks of the outer attempt `repairOf` to `sorry`, with no model call. */
