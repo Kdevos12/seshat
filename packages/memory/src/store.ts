@@ -15,6 +15,7 @@ import {
   epochChanges,
   type EpochChange,
   type EpochRow,
+  type EventDataMap,
   type Journal,
   type Json,
   type LessonRow,
@@ -838,6 +839,14 @@ export class MemoryStore {
     const deprecated = { reason: options.reason, ...(options.envHash !== undefined ? { envHash: options.envHash } : {}), actor, at: (this.#now?.() ?? new Date()).toISOString() };
     this.#journal.emit("node.updated", { nodeId: current.nodeId, patch: { status: "deprecated", deprecated } as unknown as Json, reason: options.reason }, actor);
     return this.definition(name) as Definition;
+  }
+
+  /**
+   * The impasses journaled for a problem (`impasse.detected`, documentation/scheduler.md, "Impasses"), in order: what a line reads to follow the
+   * action the policy gave one (the `redirect` of a false target turns M12's root to the negation). Scheduling decisions, never a status.
+   */
+  impasses(problemId: string): Array<EventDataMap["impasse.detected"]> {
+    return this.#journal.projection.impasses(problemId).map((row) => row.data);
   }
 
   /** The nodes of a kind (of one claim, if given), in the order they were recorded. */

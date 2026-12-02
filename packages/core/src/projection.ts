@@ -274,6 +274,12 @@ export interface LadderRow {
   reason: string;
 }
 
+/** An impasse of a problem (`impasse.detected`, documentation/scheduler.md, "Impasses"). */
+export interface ImpasseRow {
+  seq: number;
+  data: EventDataMap["impasse.detected"];
+}
+
 export interface ResumptionRow {
   seq: number;
   resumption: number;
@@ -359,7 +365,7 @@ export interface MemorySummary {
 export class StaleProjectionError extends Error {}
 
 /** Version of the tables below, kept in SQLite's `user_version`. A projection of another version is rebuilt. */
-export const PROJECTION_VERSION = 11;
+export const PROJECTION_VERSION = 12;
 
 /** Events of an earlier journal that the projection leaves out: what that run did on its own account. */
 const INHERITED_SKIPPED: readonly string[] = [
@@ -388,6 +394,8 @@ const INHERITED_SKIPPED: readonly string[] = [
   "problem.parked",
   "child.started",
   "child.finished",
+  // An impasse is a scheduling decision of the run that made it, about its own problems.
+  "impasse.detected",
 ];
 
 /**
@@ -479,6 +487,8 @@ create table if not exists ladder (
   seq integer primary key, problem_id text not null, from_rung integer not null, to_rung integer not null, lines_json text not null,
   threshold real not null, since_progress_usd real not null, budget_usd real not null, reason text not null);
 create index if not exists ladder_by_problem on ladder (problem_id);
+create table if not exists impasses (seq integer primary key, problem_id text not null, kind text not null, data_json text not null);
+create index if not exists impasses_by_problem on impasses (problem_id);
 create table if not exists resumptions (seq integer primary key, resumption integer not null, data_json text not null);
 create table if not exists epochs (
   epoch integer primary key, seq integer not null, reason text not null, changes_json text not null, provenance_json text not null);
@@ -863,6 +873,11 @@ export class Projection {
         ).run(event.seq, d.problemId, d.from, d.to, canonicalJson(d.lines), d.threshold, d.sinceProgressUsd, d.budgetUsd, d.reason);
         return;
       }
+      case "impasse.detected": {
+        const d = event.data;
+        db.prepare("insert into impasses (seq, problem_id, kind, data_json) values (?, ?, ?, ?)").run(event.seq, d.problemId, d.kind, canonicalJson(d));
+        return;
+      }
       case "task.routed": {
         const d = event.data;
         db.prepare(
@@ -1111,6 +1126,16 @@ export class Projection {
       budget_usd: r.budget_usd,
       reason: r.reason,
     }));
+  }
+
+  /** The impasses of a problem (every problem's, without an id), in order. */
+  impasses(problemId?: string): ImpasseRow[] {
+    const rows = (
+      problemId === undefined
+        ? this.db.prepare("select seq, data_json from impasses order by seq").all()
+        : this.db.prepare("select seq, data_json from impasses where problem_id = ? order by seq").all(problemId)
+    ) as unknown as Array<{ seq: number; data_json: string }>;
+    return rows.map((r) => ({ seq: r.seq, data: JSON.parse(r.data_json) as ImpasseRow["data"] }));
   }
 
   /** The rung a problem is on: 0 until it moves up. */

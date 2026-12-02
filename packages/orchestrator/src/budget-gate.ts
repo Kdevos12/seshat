@@ -1,4 +1,4 @@
-import { type EventDataMap, hash32, type Journal, seeded, TASK_WRITER } from "@seshat/core";
+import { type EventDataMap, hash32, type ImpasseAction, type ImpasseKind, type Journal, seeded, TASK_WRITER } from "@seshat/core";
 import { attemptWeights, DEFAULT_GAMMA, posteriorOf, sample, UNIFORM } from "@seshat/fleet";
 import { type BudgetAnswer, type BudgetAsk, type Decide, isInterrupted } from "@seshat/lines";
 import { type Attempt, failureDepth, type FrontierEntry, type FrontierKind, type GrowthPoint } from "@seshat/memory";
@@ -9,6 +9,7 @@ import {
   type GateVerdict,
   gateRule,
   type GateState,
+  impasseAction,
   type Progress,
   probeCapUsd,
   probeVerdict,
@@ -72,6 +73,38 @@ export interface BudgetGateOptions {
   /** Where the rule has no numbers; absent, or a site `off`: the rule alone. */
   decide?: Decide;
   log: (text: string) => void;
+}
+
+/** What a detector reports (plan change IS0): the problem, the claim the impasse is about when it is one, its kind and what was seen. */
+export interface ImpasseReport {
+  problemId: string;
+  claimId?: string;
+  kind: ImpasseKind;
+  evidence: readonly string[];
+}
+
+/** The most characters of one line of an impasse's evidence. */
+const EVIDENCE_CHARS = 300;
+
+/**
+ * Journals an impasse once per occurrence and returns the action to take (documentation/scheduler.md, "Impasses"): the policy table's
+ * (`impasseAction`, `ask` under consortium human mode where it says so), journaled as `impasse.detected` by the orchestrator. An occurrence is a
+ * problem, a kind and a claim: when the journal holds one already (this process reported it, or the one a resumed run continues), nothing is
+ * written and the recorded action comes back with `fresh: false`, so that the caller keeps to what was decided without acting twice on a one-off
+ * action. Detectors call it and take the action it returns; it changes no claim.
+ */
+export function reportImpasse(journal: Journal, report: ImpasseReport, o: { human?: boolean; log?: (text: string) => void } = {}): { action: ImpasseAction; fresh: boolean } {
+  const known = journal.projection.impasses(report.problemId).find((row) => row.data.kind === report.kind && row.data.claimId === report.claimId);
+  if (known !== undefined) return { action: known.data.action, fresh: false };
+  const action = impasseAction(report.kind, o);
+  const evidence = report.evidence.map((line) => (line.length <= EVIDENCE_CHARS ? line : `${line.slice(0, EVIDENCE_CHARS - 1)}…`));
+  journal.emit(
+    "impasse.detected",
+    { problemId: report.problemId, ...(report.claimId !== undefined ? { claimId: report.claimId } : {}), kind: report.kind, evidence, action },
+    TASK_WRITER,
+  );
+  o.log?.(`impasse ${report.kind}${report.claimId !== undefined ? ` on claim ${report.claimId}` : ""}: ${action} (${evidence.join("; ")})`);
+  return { action, fresh: true };
 }
 
 /** What the gate answered, as a launch decides on it. */

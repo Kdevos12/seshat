@@ -57,7 +57,7 @@ nothing waits on the answer. `harness hint` or `harness sign` tells the next tur
 `campaign/digest.md` is written by code, whole or not at all, after each turn and when the campaign ends. It
 holds: the state; the frontier (its score, its top entries, what is new); what changed in the last turn
 (why it ended, what it spent, how many sessions ended how, claim status changes Lean made, new frontier
-items, a change of mode); the open questions; and the spend (the run's, against its allowance; the day's,
+items, a change of mode); the impasses of the run and the action each was given ([scheduler.md](scheduler.md#impasses)), when there are any; the open questions; and the spend (the run's, against its allowance; the day's,
 against the cap). It also counts what CA24's model-free consolidation finds (open state cards, duplicate and
 unsupported lessons). No model writes it. It is bounded: each list shows at most eight lines and the page at
 most 7000 characters, so it does not grow with the campaign's age.
