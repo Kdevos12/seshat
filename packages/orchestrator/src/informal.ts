@@ -1,6 +1,8 @@
-import { type BlobStore, type Journal, type Json, newId, type Projection } from "@seshat/core";
+import { type BlobStore, type ImpasseAction, type Journal, type Json, newId, type Projection } from "@seshat/core";
 import { createTwin, disproofTwin, type EdgeCheckOptions, informalDisproof, recheckTwin, recordTwinWork, redirectedTwin, twinWorkOf } from "@seshat/graph";
 import { JsonAnswerError, type Llm } from "@seshat/lines";
+import type { ComputeTool } from "@seshat/classical";
+import { impasseAction } from "@seshat/scheduler";
 import type { ImpasseReport } from "./budget-gate.ts";
 import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
 
@@ -17,10 +19,22 @@ export interface InformalFirst {
   passes?: number;
   /** The most generate-or-revise calls. Default `DEFAULT_ROUNDS`. */
   rounds?: number;
+  /**
+   * After this many `wrong` verdicts in the problem's loop, an acceptance needs one more independent verifier pass of the same text (plan change IS2,
+   * the `self_check` impasse). 0: never. Default `DEFAULT_SELF_CHECK_AFTER`.
+   */
+  selfCheckAfter?: number;
 }
 
 export const DEFAULT_PASSES = 3;
 export const DEFAULT_ROUNDS = 4;
+export const DEFAULT_SELF_CHECK_AFTER = 2;
+/** The seconds a disproof's counterexample program may run on the compute capability (IS2). */
+export const COUNTEREXAMPLE_TIMEOUT_SEC = 30;
+/** The most characters of a counterexample program: the compute capabilities' own input limit. */
+export const COUNTEREXAMPLE_PROGRAM_CHARS = 20000;
+/** The node kind of a disproof's counterexample check (IS2): evidence, `computed` at most, never a status. */
+export const COUNTEREXAMPLE_CHECK_KIND = "counterexample_check";
 /** The most Mathlib facts a proof lists, and the most `lean.search` queries made for them. */
 export const MAX_FACTS = 5;
 /** What the gate is told each call of the loop costs, as a share of the problem's allowance. */
@@ -32,6 +46,8 @@ export const HITS_PER_FACT = 3;
 export const SITE_INFORMAL_GENERATE = "informal.generate";
 export const SITE_INFORMAL_VERIFY = "informal.verify";
 export const SITE_INFORMAL_REVISE = "informal.revise";
+/** The site of a disproof's counterexample program (IS2), the verifier role's. */
+export const SITE_INFORMAL_COUNTEREXAMPLE = "informal.counterexample";
 /** The line the loop's calls are recorded under. */
 export const INFORMAL_LINE = "informal";
 
@@ -39,21 +55,25 @@ export const INFORMAL_LINE = "informal";
 export function checkInformalFirst(config: InformalFirst): string[] {
   const problems: string[] = [];
   if (typeof config !== "object" || config === null || Array.isArray(config)) return ["informalFirst must be an object"];
-  for (const key of Object.keys(config)) if (key !== "passes" && key !== "rounds") problems.push(`informalFirst.${key}: unknown setting; they are passes and rounds`);
+  for (const key of Object.keys(config)) if (key !== "passes" && key !== "rounds" && key !== "selfCheckAfter") problems.push(`informalFirst.${key}: unknown setting; they are passes, rounds and selfCheckAfter`);
   if (config.passes !== undefined && !(Number.isInteger(config.passes) && config.passes >= 1)) problems.push("informalFirst.passes must be a whole number of at least 1");
   if (config.rounds !== undefined && !(Number.isInteger(config.rounds) && config.rounds >= 1)) problems.push("informalFirst.rounds must be a whole number of at least 1");
+  if (config.selfCheckAfter !== undefined && !(Number.isInteger(config.selfCheckAfter) && config.selfCheckAfter >= 0)) problems.push("informalFirst.selfCheckAfter must be a whole number of at least 0");
   return problems;
 }
 
 /** The setting with its defaults. */
-export function informalSettings(config: InformalFirst): { passes: number; rounds: number } {
-  return { passes: config.passes ?? DEFAULT_PASSES, rounds: config.rounds ?? DEFAULT_ROUNDS };
+export function informalSettings(config: InformalFirst): { passes: number; rounds: number; selfCheckAfter: number } {
+  return { passes: config.passes ?? DEFAULT_PASSES, rounds: config.rounds ?? DEFAULT_ROUNDS, selfCheckAfter: config.selfCheckAfter ?? DEFAULT_SELF_CHECK_AFTER };
 }
 
 export type Verdict = "correct" | "fixable" | "wrong";
 
-/** The version of the generator's prompt (journaled in the node as `generatorPrompt`). v2: the answer says its direction, a proof or a disproof. */
-export const GENERATOR_PROMPT_VERSION = "v2";
+/**
+ * The version of the generator's prompt (journaled in the node as `generatorPrompt`). v2: the answer says its direction, a proof or a disproof. v3
+ * (IS2): a revision is written to stand alone, with no word of the earlier text or of the reader's findings, so that the verifier reads no history.
+ */
+export const GENERATOR_PROMPT_VERSION = "v3";
 const GENERATOR_SYSTEM =
   "You are a careful mathematician. You write complete, rigorous proofs in natural language, or, when a statement is false, complete disproofs. You have no tools, and a reader will check every step.";
 /**
@@ -95,7 +115,7 @@ export function revisePrompt(o: { statement: string; doc?: string; proof: string
     o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
     `The ${disproof ? "disproof" : "proof"}:\n${o.proof.trim()}`,
     `What the reader found:\n${o.findings.map((f) => `- ${oneLine(f)}`).join("\n")}`,
-    `Fix every point, keeping what was right. ${FORMAT}`,
+    `Fix every point, keeping what was right. Write the result as a text that stands alone: a new reader sees only it, so do not mention the earlier version, the reader or what was fixed. ${FORMAT}`,
   ].filter((t) => t !== "").join("\n\n");
 }
 
@@ -164,16 +184,44 @@ export interface InformalOutcome {
   accepted: boolean;
   /** The `correct` verdicts in a row at the end. */
   passes: number;
+  /** The `correct` verdicts in a row an acceptance needed at the end: the setting's `passes`, one more once the `self_check` impasse applied (IS2). */
+  required: number;
   /** The generate-or-revise calls made. */
   rounds: number;
   verdicts: Verdict[];
   stop: "accepted" | "rounds" | "gate" | "failed" | "stopped";
   /** Why a loop ended other than by acceptance or the cap, in words. */
   detail?: string;
+  /** The counterexample checks of disproofs the verifier passed, in order (IS2); absent when none was made. */
+  checks?: CounterexampleCheck[];
 }
 
+/**
+ * A disproof's counterexample, checked by computation before its acceptance (plan change IS2): a program the model wrote computes, from the statement's
+ * definitions, the quantities the disproof states, on the compute capability. `agree`: the computed values are the text's (evidence, `computed` at
+ * most); `disagree`: they are not, and the disproof is refused as `wrong`; `not_computable`, `failed` (no answer, a program that failed, timed out
+ * or did not print the values) and `no_tool` (the host offers no compute tool): the verifier alone decides, as before.
+ */
+export interface CounterexampleCheck {
+  result: "agree" | "disagree" | "not_computable" | "failed" | "no_tool";
+  /** In words: what was computed, or why nothing was. */
+  reason: string;
+  /** The compute capability the program ran on. */
+  tool?: string;
+  /** The program, as the model wrote it. */
+  program?: string;
+  /** The quantities and the values the text states for them. */
+  expected?: Array<{ quantity: string; value: string }>;
+  /** The values the program printed, by quantity. */
+  computed?: Record<string, string>;
+  /** The text that was checked. */
+  proof: string;
+}
+
+
 export interface InformalLoopOptions {
-  settings: { passes: number; rounds: number };
+  /** `selfCheckAfter` absent: `DEFAULT_SELF_CHECK_AFTER`, as in a run (`informalSettings`). */
+  settings: { passes: number; rounds: number; selfCheckAfter?: number };
   /** The problem's one-shot calls. A call goes to the model of its role: the planner's for the sites `informal.generate` and `informal.revise`, the verifier's for `informal.verify`. */
   llm: Llm;
   statement: string;
@@ -189,6 +237,16 @@ export interface InformalLoopOptions {
   /** An error that is not a failure of the loop (the turn is over): thrown again. */
   interrupted?: (error: unknown) => boolean;
   log?: (text: string) => void;
+  /**
+   * Reports an impasse of the loop (IS2's `self_check`) and returns its action: the run gives `reportImpasse` on the problem's journal. Absent, the
+   * policy table's action is taken and nothing is journaled.
+   */
+  impasse?: (report: { kind: "self_check"; evidence: string[] }) => ImpasseAction;
+  /**
+   * The host's compute tool a disproof's counterexample is checked on (IS2): `registryCompute` of `@seshat/classical`, as the lines use it. Absent (the
+   * host offers none): no check, and the verifier alone decides (`no_tool`).
+   */
+  compute?: ComputeTool;
 }
 
 const VERDICT_SCHEMA = {
@@ -202,9 +260,18 @@ const VERDICT_SCHEMA = {
  * `fixable` goes, with its findings, to a revision whose answer is verified again; `wrong` starts a fresh generation that is told only that an earlier
  * approach failed and why, in a line. At most `rounds` generate-or-revise calls. Every call is asked of the gate first, and a skip ends the loop.
  * A call that fails ends it too, with the last proof kept and not accepted.
+ *
+ * The model checks itself (IS2): once the loop has had `selfCheckAfter` `wrong` verdicts, a text that reaches `passes` is a `self_check` impasse, and
+ * its action (`redraft` in the table: the acceptance is drafted again) asks for one more independent pass, for this text and any later one. A disproof
+ * the verifier passed is then checked by computation (`checkCounterexample`) when the host has a compute tool: values that disagree with the text
+ * refuse it as `wrong`; anything else accepts it, as the verifier said.
  */
 export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalOutcome> {
-  const { passes: required, rounds: maxRounds } = o.settings;
+  const { passes, rounds: maxRounds } = o.settings;
+  const selfCheckAfter = o.settings.selfCheckAfter ?? DEFAULT_SELF_CHECK_AFTER;
+  /** The passes an acceptance needs: `passes`, one more once the `self_check` impasse applied. */
+  let required = passes;
+  const checks: CounterexampleCheck[] = [];
   const verdicts: Verdict[] = [];
   let proof: string | undefined;
   let direction: InformalDirection = "proof";
@@ -222,10 +289,12 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
     facts,
     accepted: stop === "accepted",
     passes: streak,
+    required,
     rounds,
     verdicts,
     stop,
     ...(detail !== undefined ? { detail } : {}),
+    ...(checks.length > 0 ? { checks } : {}),
   });
   /** Asks the gate for one call; undefined to go on, or the reason of a skip. */
   const gated = async (): Promise<string | undefined> => {
@@ -297,8 +366,46 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
       verdicts.push(verdict);
       if (verdict === "correct") {
         streak += 1;
-        if (streak >= required) return end("accepted");
-        continue;
+        if (streak < required) continue;
+        // The model checks itself (IS2): after `selfCheckAfter` wrong verdicts, the acceptance needs one more independent pass of the same text.
+        const wrongs = verdicts.filter((v) => v === "wrong").length;
+        if (required === passes && selfCheckAfter > 0 && wrongs >= selfCheckAfter) {
+          const evidence = [
+            `the informal step's verifier answered wrong ${wrongs} time(s) before passing a text ${streak} time(s) (verdicts: ${verdicts.join(", ")})`,
+            "the acceptance needs one more independent verifier pass of the same text",
+          ];
+          const action = o.impasse?.({ kind: "self_check", evidence }) ?? impasseAction("self_check");
+          if (action === "redraft") {
+            required = passes + 1;
+            o.log?.(`the informal step had ${wrongs} wrong verdict(s): an acceptance needs ${required} passes in a row`);
+            continue;
+          }
+        }
+        if (direction === "disproof") {
+          let check: CounterexampleCheck;
+          if (o.compute === undefined) check = { result: "no_tool", reason: "the host offers no compute tool: the verifier alone decided", proof };
+          else {
+            const skippedCheck = await gated();
+            if (skippedCheck !== undefined) return end("gate", skippedCheck);
+            try {
+              check = await checkCounterexample({ llm: o.llm, statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof, compute: o.compute, signal: o.signal });
+            } catch (error) {
+              return failure(error) as InformalOutcome;
+            }
+          }
+          checks.push(check);
+          o.log?.(`the disproof's counterexample check: ${check.result} (${check.reason})`);
+          if (check.result === "disagree") {
+            // Refused as `wrong`: a fresh generation, told the disagreement in a line.
+            verdicts.push("wrong");
+            streak = 0;
+            findings = [check.reason];
+            mode = "generate";
+            note = check.reason;
+            break;
+          }
+        }
+        return end("accepted");
       }
       streak = 0;
       findings = found;
@@ -310,6 +417,149 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
   }
   return end("rounds", `${maxRounds} generate-or-revise call(s) were made and no proof had ${required} passes`);
 }
+
+const COUNTEREXAMPLE_SYSTEM =
+  "You check a claimed counterexample by computation. You write a short program that builds the object and computes its quantities from the definitions of the statement, never from the claims you are checking.";
+
+const COUNTEREXAMPLE_SCHEMA = {
+  type: "object",
+  properties: {
+    computable: { type: "boolean" },
+    reason: { type: "string" },
+    program: { type: "string" },
+    expected: {
+      type: "array",
+      items: { type: "object", properties: { quantity: { type: "string" }, value: { type: ["string", "number", "boolean"] } }, required: ["quantity", "value"] },
+    },
+  },
+  required: ["computable", "reason", "program", "expected"],
+} as const;
+
+/** The text of the counterexample call (IS2): the statement and the disproof, and what the program must print. */
+export function counterexamplePrompt(o: { statement: string; doc?: string; proof: string; tool: string }): string {
+  const sage = o.tool === "compute.sage";
+  return [
+    "A disproof of the following theorem argues that it is false. Check its counterexample by computation.",
+    `The statement, in Lean 4:\ntheorem target ${o.statement.trim()}`,
+    o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
+    `The disproof:\n${o.proof.trim()}`,
+    "If the counterexample is a concrete finite object whose quantities a short program computes in seconds (numbers, a graph, a matrix, a finite set), " +
+      `answer computable true and write a program for ${o.tool}: ${sage ? "SageMath, in Python syntax, with no `import` (Sage refuses them; its own functions, such as `graphs` and `Graph`, are there)" : "Python 3, which may import the standard library, sympy and networkx"}. ` +
+      `It runs in a sandbox: no network, no files, no input, at most ${COUNTEREXAMPLE_TIMEOUT_SEC} seconds. ` +
+      "It builds the counterexample as the disproof gives it and computes, from the definitions in the Lean statement and not from the disproof's own claims, " +
+      "each quantity the disproof states for it, with each hypothesis as true or false and the statement's conclusion as true or false. " +
+      "Its last printed line is the dictionary from each quantity's name to its computed value, each value as a string: `print({'name': str(value), ...})`. " +
+      'In "expected" list the same quantities, under the same names, each with the value the disproof\'s text states for it (a hypothesis it says holds is true, the conclusion it says fails is false). ' +
+      'Otherwise (an argument with no concrete object, an infinite object, or one too large to compute in that time) answer computable false, an empty program and an empty "expected", and say why in "reason".',
+  ].filter((t) => t !== "").join("\n\n");
+}
+
+/** A value as the comparison reads it: trimmed, unquoted, booleans in lower case, no spaces. */
+const valueText = (value: unknown): string => {
+  const text = typeof value === "string" ? value : value === null ? "null" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  const plain = text.trim().replace(/^(["'])([\s\S]*)\1$/, "$2").replace(/\s+/g, "");
+  return /^(true|false)$/i.test(plain) ? plain.toLowerCase() : plain;
+};
+
+/** Whether two values are the same: integers and fractions exactly, decimals to a relative 1e-9, anything else as text. */
+export function sameValue(a: string, b: string): boolean {
+  const x = valueText(a);
+  const y = valueText(b);
+  if (x === y) return true;
+  const fraction = (t: string): [bigint, bigint] | undefined => {
+    const m = /^(-?\d+)(?:\/(\d+))?$/.exec(t);
+    return m === null || m[2] === "0" ? undefined : [BigInt(m[1] as string), BigInt(m[2] ?? "1")];
+  };
+  const p = fraction(x);
+  const q = fraction(y);
+  if (p !== undefined && q !== undefined) return p[0] * q[1] === q[0] * p[1];
+  const number = /^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+  if (number.test(x) && number.test(y)) {
+    const u = Number(x);
+    const v = Number(y);
+    return Number.isFinite(u) && Number.isFinite(v) && Math.abs(u - v) <= 1e-9 * Math.max(1, Math.abs(u), Math.abs(v));
+  }
+  return false;
+}
+
+/** The JSON object of a program's last printed line (or of its last expression), by quantity; undefined when there is none. */
+function printedValues(output: { stdout?: string; result?: string | null }): Record<string, string> | undefined {
+  for (const raw of [output.stdout, output.result]) {
+    if (typeof raw !== "string") continue;
+    const lines = raw.trim().replace(/^'([\s\S]*)'$/, "$1").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("{"));
+    for (const line of lines.reverse()) {
+      // JSON, or the dictionary as Python prints it (single quotes, True, False, None).
+      const python = line.replace(/'/g, '"').replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\bNone\b/g, "null");
+      for (const text of [line, python]) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+          return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, valueText(v)]));
+        } catch {
+          continue;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Checks a disproof's counterexample by computation (plan change IS2, documentation/informal.md): one structured call at the site
+ * `informal.counterexample` asks for a program that computes, from the statement's definitions, the quantities the disproof states, and for the values
+ * the text states; the program runs once on the compute capability, in its sandbox, for `COUNTEREXAMPLE_TIMEOUT_SEC` at most. The result is evidence:
+ * it never changes a claim's status. A model call that fails rejects (the loop ends as for any call); an answer that is not one, a program that fails
+ * or times out, and values the program did not print give `failed`, and the verifier alone decides.
+ */
+export async function checkCounterexample(o: { llm: Llm; statement: string; doc?: string; proof: string; compute: ComputeTool; signal: AbortSignal }): Promise<CounterexampleCheck> {
+  // The capability that answers now: the program is written for it, and sent to no other.
+  const tool = o.compute.capability;
+  const base = { tool, proof: o.proof };
+  let answer: { computable: boolean; reason: string; program: string; expected: Array<{ quantity: string; value: unknown }> };
+  try {
+    answer = (
+      await (o.llm.completeJson ?? (() => Promise.reject(new Error("the model client cannot answer in JSON"))))<typeof answer>({
+        site: SITE_INFORMAL_COUNTEREXAMPLE,
+        system: COUNTEREXAMPLE_SYSTEM,
+        prompt: counterexamplePrompt({ statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof: o.proof, tool }),
+        schema: COUNTEREXAMPLE_SCHEMA as never,
+      })
+    ).value;
+  } catch (error) {
+    if (error instanceof JsonAnswerError && !o.signal.aborted) return { ...base, result: "failed", reason: `the answer was not a program: ${error.message.slice(0, 160)}` };
+    throw error;
+  }
+  const expected = answer.expected.map((e) => ({ quantity: oneLine(String(e.quantity)), value: valueText(e.value) })).filter((e) => e.quantity !== "");
+  const program = answer.program.trim();
+  const reason = oneLine(String(answer.reason)).slice(0, 300);
+  if (answer.computable !== true || program === "" || expected.length === 0) return { ...base, result: "not_computable", reason: reason === "" ? "the model found the counterexample not computable" : reason };
+  const asked = { ...base, program, expected };
+  if (program.length > COUNTEREXAMPLE_PROGRAM_CHARS) return { ...asked, result: "failed", reason: `the program has ${program.length} characters, over ${COUNTEREXAMPLE_PROGRAM_CHARS}` };
+  let output: { stdout?: string; result?: string | null };
+  try {
+    output = await o.compute.run({ [tool]: program }, { timeoutSec: COUNTEREXAMPLE_TIMEOUT_SEC, signal: o.signal });
+  } catch (error) {
+    if (o.signal.aborted) throw error;
+    return { ...asked, result: "failed", reason: `the program failed: ${oneLine(error instanceof Error ? error.message : String(error)).slice(0, 200)}` };
+  } finally {
+    await o.compute.release?.().catch(() => undefined);
+  }
+  const computed = printedValues(output);
+  if (computed === undefined) return { ...asked, result: "failed", reason: "the program printed no JSON object of values" };
+  const missing = expected.filter((e) => computed[e.quantity] === undefined).map((e) => e.quantity);
+  if (missing.length > 0) return { ...asked, computed, result: "failed", reason: `the program did not compute ${missing.join(", ")}` };
+  const differ = expected.filter((e) => !sameValue(e.value, computed[e.quantity] as string));
+  if (differ.length > 0) {
+    return {
+      ...asked,
+      computed,
+      result: "disagree",
+      reason: `the counterexample's computed values disagree with the text: ${differ.map((e) => `${e.quantity}: the text says ${e.value}, the program computed ${computed[e.quantity]}`).join("; ")}`.slice(0, 600),
+    };
+  }
+  return { ...asked, computed, result: "agree", reason: `the program computed the values the text states: ${expected.map((e) => `${e.quantity} = ${e.value}`).join(", ")}`.slice(0, 600) };
+}
+
 
 /** Looks the facts up with `lean.search` (at most `MAX_FACTS` queries, no model call): the names found, in order, each once. */
 export async function lookupFacts(facts: readonly string[], search: (query: string) => Promise<string[] | undefined>): Promise<string[]> {
@@ -323,19 +573,21 @@ export async function lookupFacts(facts: readonly string[], search: (query: stri
 
 /**
  * Journals the loop's result as an `informal_proof` node of the claim, a hint: no status changes. The proof text is a blob. `hits` are the names the
- * search found for the facts of an accepted proof.
+ * search found for the facts of an accepted proof. `required` is the outcome's: the passes the acceptance needed, one more than the setting's once the
+ * `self_check` impasse applied. Each counterexample check of the loop follows as a `counterexample_check` node of the claim (IS2): evidence, whose
+ * `trust` is `computed` when the computed values agree with the text, and never a status.
  */
 export function recordInformalProof(
   journal: Journal,
   blobs: BlobStore,
-  o: { claimId: string; problemId: string; outcome: InformalOutcome; required: number; models: { planner: string; verifier: string }; hits: string[] },
+  o: { claimId: string; problemId: string; outcome: InformalOutcome; models: { planner: string; verifier: string }; hits: string[] },
 ): string {
   const nodeId = newId("nod");
   const data: InformalProofData = {
     problemId: o.problemId,
     accepted: o.outcome.accepted,
     passes: o.outcome.passes,
-    required: o.required,
+    required: o.outcome.required,
     rounds: o.outcome.rounds,
     verdicts: [...o.outcome.verdicts],
     models: o.models,
@@ -348,6 +600,21 @@ export function recordInformalProof(
     ...(o.outcome.direction === "disproof" ? { direction: "disproof" } : {}),
   };
   journal.emit("node.recorded", { nodeId, kind: INFORMAL_PROOF_KIND, claimId: o.claimId, data: data as unknown as Json }, "orchestrator");
+  for (const check of o.outcome.checks ?? []) {
+    const record = {
+      problemId: o.problemId,
+      informalNodeId: nodeId,
+      result: check.result,
+      reason: check.reason,
+      proofHash: blobs.put(check.proof),
+      ...(check.result === "agree" ? { trust: "computed" } : {}),
+      ...(check.tool !== undefined ? { tool: check.tool } : {}),
+      ...(check.program !== undefined ? { programHash: blobs.put(check.program) } : {}),
+      ...(check.expected !== undefined ? { expected: check.expected } : {}),
+      ...(check.computed !== undefined ? { computed: check.computed } : {}),
+    };
+    journal.emit("node.recorded", { nodeId: newId("nod"), kind: COUNTEREXAMPLE_CHECK_KIND, claimId: o.claimId, data: record as unknown as Json }, "orchestrator");
+  }
   return nodeId;
 }
 

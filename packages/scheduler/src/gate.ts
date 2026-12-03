@@ -219,7 +219,7 @@ export function widenRule(query: GateQuery, state: GateState, settings: Resolved
 export const IMPASSE_POLICY: Readonly<Record<ImpasseKind, { action: ImpasseAction; consortium?: "ask" }>> = {
   // The target is false (an accepted informal disproof whose twin Lean linked): the work turns to the negation (IS1).
   false_target: { action: "redirect" },
-  // The verifier accepted after its own earlier rejections: the informal result is drafted again by an independent pass (IS2).
+  // The verifier passed a text after `wrong` verdicts of its own: the acceptance is drafted again, one more independent verifier pass of the same text (IS2).
   self_check: { action: "redraft" },
   // A hole restates the theorem or is too large: it goes to the local redraft, never to a session (IS3).
   ill_posed_hole: { action: "redraft" },

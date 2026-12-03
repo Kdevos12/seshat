@@ -217,16 +217,20 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
   },
   informalFirst: {
     group: "informal",
-    type: "{ passes?: integer >= 1, rounds?: integer >= 1 }",
+    type: "{ passes?: integer >= 1, rounds?: integer >= 1, selfCheckAfter?: integer >= 0 }",
     default: "absent (off)",
-    summary: "An informal proof first: a generator and a fresh-context verifier until `passes` verdicts `correct` in a row or `rounds` calls; an accepted proof is a hint, never a status.",
+    summary: "An informal proof first: a generator and a fresh-context verifier until `passes` verdicts `correct` in a row or `rounds` calls; an accepted proof is a hint, never a status. After `selfCheckAfter` `wrong` verdicts an acceptance needs one more pass (a `self_check` impasse), and a disproof's counterexample is computed on the host's compute tool before it is accepted: values that disagree with the text refuse it (IS2).",
     cli: [],
     sets: "neither (the arm solve-v2-informal of solve-defaults sets {}, solve-v2-long sets { passes: 1 })",
     docs: "informal.md#The informal proof first (plan changes PA13, NL2, AL1, AL2, AL3)",
     tested: "informal.test.ts",
     status: "experimental",
     ui: "advanced",
-    fields: ["passes (integer >= 1, 3): `correct` verdicts in a row that accept a proof", "rounds (integer >= 1, 4): the most generate-or-revise calls"],
+    fields: [
+      "passes (integer >= 1, 3): `correct` verdicts in a row that accept a proof",
+      "rounds (integer >= 1, 4): the most generate-or-revise calls",
+      "selfCheckAfter (integer >= 0, 2): after this many `wrong` verdicts, an acceptance needs one more independent verifier pass (IS2); 0: never",
+    ],
   },
   triage: {
     group: "informal",

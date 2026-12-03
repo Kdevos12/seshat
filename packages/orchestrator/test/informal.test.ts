@@ -229,7 +229,7 @@ describe("the informal proof first (PA13, NL2, AL1)", () => {
   it("is recorded in the run's configuration with its defaults", async () => {
     const { events } = await run([gen(PROOF_A), correct(), correct(), correct(), ...failingProver()]);
     const started = ofType(events, "run.started")[0];
-    assert.deepEqual((started?.data.config as { informalFirst?: unknown }).informalFirst, { passes: 3, rounds: 4 });
+    assert.deepEqual((started?.data.config as { informalFirst?: unknown }).informalFirst, { passes: 3, rounds: 4, selfCheckAfter: 2 });
   });
 
   it("is off without the setting: no call, no node, the prompt as it was", async () => {
@@ -341,9 +341,11 @@ describe("the informal loop, alone", () => {
   it("splits a proof from its list of facts, at most five, and checks the setting", () => {
     assert.deepEqual(splitProof(`${PROOF_A}\n\n**Mathlib facts:**\n1. Nat.add_zero\n- a\n- b\n- c\n- d\n- e\n- f`), { proof: PROOF_A, facts: ["Nat.add_zero", "a", "b", "c", "d"] });
     assert.deepEqual(splitProof(PROOF_A), { proof: PROOF_A, facts: [] });
-    assert.deepEqual(informalSettings({}), { passes: 3, rounds: 4 });
-    assert.deepEqual(informalSettings({ passes: 2, rounds: 6 }), { passes: 2, rounds: 6 });
+    assert.deepEqual(informalSettings({}), { passes: 3, rounds: 4, selfCheckAfter: 2 });
+    assert.deepEqual(informalSettings({ passes: 2, rounds: 6, selfCheckAfter: 0 }), { passes: 2, rounds: 6, selfCheckAfter: 0 });
     assert.deepEqual(checkInformalFirst({}), []);
+    assert.deepEqual(checkInformalFirst({ selfCheckAfter: 0 }), []);
+    assert.equal(checkInformalFirst({ selfCheckAfter: -1 }).length, 1);
     assert.equal(checkInformalFirst({ passes: 0 }).length, 1);
     assert.equal(checkInformalFirst({ rounds: 1.5 }).length, 1);
     assert.equal(checkInformalFirst({ passes: 1, ...({ extra: 1 } as object) }).length, 1);
@@ -418,7 +420,7 @@ describe("an informal disproof, journaled (direction)", () => {
     assert.equal(data.accepted, true);
     assert.equal(data.direction, "disproof");
     assert.equal(data.verifierPrompt, "v3");
-    assert.equal(data.generatorPrompt, "v2");
+    assert.equal(data.generatorPrompt, "v3");
     const [problem] = ofType(events, "problem.registered");
     assert.equal(ofType(events, "claim.status_changed").filter((e) => e.data.claimId === problem?.data.claimId).length, 0);
   });

@@ -236,7 +236,7 @@ flowchart TB
   resultmd["RESULT.md<br/>built from the journal, no model,<br/>after every certified result and every stop"]:::real
   viewhtml["harness view<br/>one static HTML page from the journal,<br/>no server, no network, all text escaped"]:::built
   intake["Intake, before any paid session<br/>three queries, one judge call under $0.05, a quote that must be<br/>in the fetched text; vacuity, plausible, test lemmas; off with --private"]:::real
-  informal["Informal proof first (PA13, option informalFirst)<br/>a proof in natural language, a verifier reads the final text:<br/>correct x3 in a row, or revised, or regenerated; a hint,<br/>never a status; shown as not checked by Lean"]:::real
+  informal["Informal proof first (PA13, option informalFirst)<br/>a proof in natural language, a verifier reads the final text:<br/>correct x3 in a row (one more after two wrong), or revised,<br/>or regenerated; a hint, never a status; shown as not checked by Lean"]:::real
   uipage["harness ui<br/>local page on 127.0.0.1: token, Host and Origin checks,<br/>escaped text, keys in a 0600 file, starts the commands"]:::built
 
   subgraph TOOLS["Capability registry"]
@@ -420,6 +420,8 @@ flowchart TB
   informal -.->|"an accepted proof, marked,<br/>in the first briefing and the planner's prompt"| provers
   informal -.->|"an accepted disproof: a false_target impasse, redirect:<br/>the negation twin (M2's createTwin) is M12's blueprint target"| prop
   informal -.->|"after the redirect, the provers'<br/>file is the claim's negation"| provers
+  informal -.->|"a disproof's counterexample, computed before<br/>acceptance (IS2, not run): evidence only"| sage
+  informal -.->|"the same, without Sage"| python
   intake -->|"queries, hits as data"| litsearch
   intake -->|"literature and hygiene nodes,<br/>never a status"| journal
   intake -.->|"a settled hit or a vacuous statement:<br/>a breakpoint"| team

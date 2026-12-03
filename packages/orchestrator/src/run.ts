@@ -97,7 +97,8 @@ import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
 import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
 import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
-import { checkInformalFirst, detectFalseTarget, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
+import { checkInformalFirst, detectFalseTarget, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop, SITE_INFORMAL_COUNTEREXAMPLE, SITE_INFORMAL_VERIFY } from "./informal.ts";
+import { registryCompute } from "@seshat/classical";
 import type { TestLemmas } from "@seshat/induction";
 import { ClaimBenches, type PendingResult } from "./validate.ts";
 
@@ -1812,12 +1813,14 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                 signal: controller.signal,
                 ...(turn !== undefined ? { turn } : {}),
                 prices,
-                // The generator and the reviser are the planner's role, the verifier is its own.
+                // The generator and the reviser are the planner's role; the verifier, and the counterexample program that checks a disproof (IS2), the verifier's.
                 roleFor: (site) => {
-                  const use = site === "informal.verify" ? verifier : planner;
+                  const use = site === SITE_INFORMAL_VERIFY || site === SITE_INFORMAL_COUNTEREXAMPLE ? verifier : planner;
                   return use === undefined ? undefined : { use };
                 },
               });
+              // The host's compute tool, for a disproof's counterexample (IS2); undefined when the host offers none.
+              const counterexampleTool = registryCompute(registry, { actor: "harness:informal", scope: `informal-counterexample:${entry.id}` });
               const outcome = await runInformalLoop({
                 settings,
                 llm,
@@ -1830,6 +1833,9 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                 signal: controller.signal,
                 interrupted: (error) => turn?.ended !== undefined && isTurnEnded(error),
                 log: (text) => log(`${entry.fullName}: ${text}`),
+                // IS2: the model checks itself (`self_check`, journaled once), and a disproof's counterexample is computed on the host's compute tool, as the lines use it.
+                impasse: (report) => reportImpasse(journal, { problemId: entry.id, claimId, ...report }, { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) }).action,
+                ...(counterexampleTool !== undefined ? { compute: counterexampleTool } : {}),
               });
               if (outcome.stop === "stopped") {
                 log(`${entry.fullName}: the informal proof was cut by the end of the problem and is not recorded`);
@@ -1849,7 +1855,6 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                   claimId,
                   problemId: entry.id,
                   outcome,
-                  required: settings.passes,
                   models: { planner: planner?.model ?? config.model, verifier: verifier?.model ?? planner?.model ?? config.model },
                   hits,
                 });
