@@ -375,7 +375,7 @@ export const HOLE_START_CHARS = 4000;
 export function startSection(start: HoleStart): string {
   const region = (text: string): string => (text.length <= HOLE_START_CHARS ? text : `${text.slice(0, HOLE_START_CHARS)}\n-- (cut here)`);
   return [
-    "The harness stopped the last session on this lemma: its checks oscillated (the errors did not fall over three checks, or a sorry was added to lower them).",
+    "The harness stopped the last session on this lemma: its checks oscillated (the errors did not fall over three checks, or sorry was added at two checks in a row).",
     `Start from the best state the sessions on this lemma reached, not from where the last one ended: session ${start.session}'s check, where Lean reported ${start.errors} error(s) and ${start.sorries} sorry (the given lemmas' included). Its regions:`,
     start.aux.trim() === "" ? "AUX: empty." : `AUX:\n\`\`\`lean\n${region(start.aux)}\n\`\`\``,
     `PROOF:\n\`\`\`lean\n${region(start.proof)}\n\`\`\``,

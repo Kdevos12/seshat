@@ -23,7 +23,7 @@ import { isTurnEnded, type Turn } from "./turns.ts";
  * ended: the session stops after the response in flight, with no request for notes), `stuck` (cold restarts, `SessionOptions.stuck`: the same
  * failure on the same goal in several checks in a row), `refused_checks` (plan change IS5: `REFUSED_CHECKS_END` checks in a row that the harness refused
  * before Lean ran them, a `refused_checks` impasse whose action is `stop_session`), `oscillation` (plan change IS4, `SessionOptions.oscillation`: the checks
- * Lean answered show no fall in errors over `OSCILLATION_WINDOW` checks, or a rising `sorry` count; an `oscillation` impasse whose action is `stop_session`),
+ * Lean answered show no fall in errors over `OSCILLATION_WINDOW` checks, or a `sorry` count that rose at two checks in a row; an `oscillation` impasse whose action is `stop_session`),
  * or `line:<id>` (an enabled line's `afterCheck` stopped it).
  */
 export type SessionStop = "model" | "turns" | "context" | "budget" | "solved" | "aborted" | "error" | "turn" | "stuck" | "refused_checks" | "oscillation" | `line:${string}`;
@@ -159,7 +159,7 @@ export interface SessionOptions {
   /**
    * Oscillation (plan change IS4, documentation/m0-loop.md, "Oscillation"): the session watches the checks that Lean answered and ends as `oscillation`, an
    * `oscillation` impasse reported through `impasse`, when the last `OSCILLATION_WINDOW` of them show no fall (`oscillationOf`) or the `sorry` count rose
-   * from one to the next; its result then carries its best checked state (`best`). Set by hole sessions only. Absent: off.
+   * at two checks in a row (one rise, a decomposition step, is let through); its result then carries its best checked state (`best`). Set by hole sessions only. Absent: off.
    */
   oscillation?: boolean;
 }
@@ -245,7 +245,8 @@ export function fewerThan(a: CheckedState, b: CheckedState): boolean {
 
 /**
  * Whether the checks Lean answered, in order, oscillate (plan change IS4, documentation/m0-loop.md, "Oscillation"): the reason, or undefined. Two rules, read
- * at each check: the `sorry` count rose from the check before; or, over the last `OSCILLATION_WINDOW` checks, neither of the later ones is below the first
+ * at each check: the `sorry` count rose at this check and at the one before (sorry 0, 1, 2 oscillates at the third; a single rise, a decomposition into
+ * `have … := by sorry` steps, is let through, so 1, 4, 3 does not); or, over the last `OSCILLATION_WINDOW` checks, neither of the later ones is below the first
  * (`fewerThan`: fewer errors, or as many and fewer `sorry`), so that the window shows no fall in errors. Error counts 0, 5, 0 oscillate; 5, 4, 3 fall; with
  * no error, a `sorry` count that falls (3, 2, 1) falls.
  */
@@ -253,7 +254,10 @@ export function oscillationOf(states: readonly CheckedState[]): string | undefin
   const now = states.at(-1);
   const before = states.at(-2);
   if (now === undefined || before === undefined) return undefined;
-  if (now.sorries > before.sorries) return `the sorry count rose from ${before.sorries} to ${now.sorries} between two checks Lean answered`;
+  const earlier = states.at(-3);
+  if (earlier !== undefined && now.sorries > before.sorries && before.sorries > earlier.sorries) {
+    return `the sorry count rose at two checks Lean answered in a row (${earlier.sorries}, ${before.sorries}, ${now.sorries})`;
+  }
   if (states.length < OSCILLATION_WINDOW) return undefined;
   const window = states.slice(-OSCILLATION_WINDOW);
   const first = window[0] as CheckedState;
@@ -262,7 +266,7 @@ export function oscillationOf(states: readonly CheckedState[]): string | undefin
 }
 
 /** What the session is told when it ends as `oscillation`. */
-export const OSCILLATION_STOP = "The harness ends this session: its checks oscillate (no fall in errors, or a sorry added). The next session starts from its best checked state.";
+export const OSCILLATION_STOP = "The harness ends this session: its checks oscillate (no fall in errors, or sorry added twice in a row). The next session starts from its best checked state.";
 
 /** One session of a prover: a fresh pi agent with `lean_check` and the run's other tools. */
 export async function runSession(o: SessionOptions): Promise<SessionResult> {

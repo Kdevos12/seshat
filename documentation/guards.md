@@ -158,7 +158,7 @@ a deeper failure, or the same depth with fewer errors, or with as many errors an
 (a closed subgoal), than the best check of the session so far. A check refused before Lean ran it (the class `refused`) is never
 progress and never the session's best state, even as the session's first check (plan change IS5, [m0-loop.md](m0-loop.md#refused-checks)).
 M6 watches prover sessions only. A hole session's oscillation (plan change IS4, [m0-loop.md](m0-loop.md#oscillation)) is a rule of `runSession` itself, so that
-it runs whether M6 is on or not: it orders checks by errors and then `sorry`, without the depth, and reads a rising `sorry` count as a sign, which in a prover's
+it runs whether M6 is on or not: it orders checks by errors and then `sorry`, without the depth, and reads a `sorry` count that rises twice in a row as a sign, which in a prover's
 skeleton it is not.
 
 | Detector | Stops the session when | Option |

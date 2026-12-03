@@ -13,17 +13,19 @@ import { consumed, sessionPromptOf } from "./resume-helpers.ts";
 
 /**
  * Oscillation (plan change IS4, documentation/m0-loop.md, "Oscillation"): a hole session whose last three checks that Lean answered show no fall in errors, or
- * whose `sorry` count rises from one such check to the next, ends as `oscillation`, an impasse whose action is `stop_session`; the next session on the hole
+ * whose `sorry` count rises at two such checks in a row, ends as `oscillation`, an impasse whose action is `stop_session`; the next session on the hole
  * starts from the best checked state, with a heuristic card no earlier session on it had.
  */
 const states = (pairs: ReadonlyArray<readonly [number, number]>): CheckedState[] => pairs.map(([errors, sorries]) => ({ errors, sorries }));
 
 describe("the rule of oscillation (IS4)", () => {
-  it("reads no fall over the last three checks, and a rising sorry count", () => {
+  it("reads no fall over the last three checks, and a sorry count that rose at two checks in a row", () => {
     assert.match(oscillationOf(states([[0, 1], [5, 1], [0, 1]])) ?? "", /no fall in errors over the last 3 checks Lean answered \(errors 0, 5, 0\)/, "run 7's 0, 5, 0");
     assert.match(oscillationOf(states([[3, 0], [3, 0], [3, 0]])) ?? "", /no fall/, "a plateau");
     assert.match(oscillationOf(states([[2, 0], [4, 0], [3, 0]])) ?? "", /no fall/, "worse, and not back below the first");
-    assert.match(oscillationOf(states([[2, 0], [0, 1]])) ?? "", /the sorry count rose from 0 to 1/, "a sorry added to lower the errors");
+    assert.match(oscillationOf(states([[3, 0], [2, 1], [1, 2]])) ?? "", /the sorry count rose at two checks Lean answered in a row \(0, 1, 2\)/, "sorry 0, 1, 2 fires at the third, errors falling");
+    assert.equal(oscillationOf(states([[3, 0], [2, 1]])), undefined, "one rise is no oscillation");
+    assert.equal(oscillationOf(states([[3, 1], [1, 4], [0, 3]])), undefined, "sorry 1, 4, 3: one decomposition step, then a closed subgoal");
     assert.equal(oscillationOf(states([[5, 0], [4, 0], [3, 0]])), undefined, "falling errors");
     assert.equal(oscillationOf(states([[0, 3], [0, 2], [0, 1]])), undefined, "no error, and the sorry count falls: subgoals are closed");
     assert.equal(oscillationOf(states([[3, 0], [5, 0], [2, 0]])), undefined, "back below the first of the three");
@@ -88,11 +90,17 @@ describe("oscillation in a session (IS4)", () => {
     assert.deepEqual([result.best?.check, result.best?.errors, result.best?.sorries, result.best?.submission.proof], [1, 0, 1, "errs_0 sorry -- first"], "the earliest of the best on a tie");
   });
 
-  it("ends a session at the check whose sorry count rose; its best state is that check (fewest errors first)", async () => {
-    const { result, reported } = await session([check("errs_2"), check("errs_0 sorry"), check("errs_0")]);
+  it("ends a session at the second sorry rise in a row; its best state is that check (fewest errors first)", async () => {
+    const { result, reported } = await session([check("errs_2"), check("errs_1 sorry"), check("errs_0 sorry sorry"), check("errs_0 sorry")]);
     assert.equal(result.stop, "oscillation");
-    assert.match(reported[0]?.evidence[0] ?? "", /the sorry count rose from 0 to 1/);
-    assert.deepEqual([result.best?.check, result.best?.errors, result.best?.sorries], [2, 0, 1]);
+    assert.match(reported[0]?.evidence[0] ?? "", /the sorry count rose at two checks Lean answered in a row \(0, 1, 2\)/);
+    assert.deepEqual([result.best?.check, result.best?.errors, result.best?.sorries], [3, 0, 2]);
+  });
+
+  it("lets one decomposition step through: sorry 1, 4, 3 with falling errors runs as before", async () => {
+    const { result, reported } = await session([check("errs_3 sorry"), check("errs_1 sorry sorry sorry sorry"), check("errs_0 sorry sorry sorry"), check("errs_0 sorry sorry")]);
+    assert.equal(result.stop, "model");
+    assert.equal(reported.length, 0);
   });
 
   it("lets a session whose errors fall steadily run as before, and counts no refused check", async () => {

@@ -353,8 +353,10 @@ sessions only, `hole-session.ts`) `runSession` reads each check that **Lean answ
 Lean (IS5), a timeout or a server error is no check here) as a state, Lean's errors and the `sorry` it reports (`CheckedState`), and orders states by
 `fewerThan`: fewer errors, or as many errors and fewer `sorry` (a closed subgoal). After each such check, `oscillationOf` reads two rules:
 
-- **A `sorry` added.** The `sorry` count rose from the check Lean answered before. A hole session is told never to write `sorry` outside the given lemmas
-  ([scheduler.md](scheduler.md#hole-sessions-plan-change-ca10)), so a rise is the move of run 7.
+- **`sorry` added twice in a row.** The `sorry` count rose at this check and at the one Lean answered before it: `sorry` 0, 1, 2 oscillates at the third
+  check. A single rise is let through: it is how a proof is split into `have … := by sorry` steps (a decomposition step), so `sorry` 1, 4, 3 does not fire
+  this rule. A hole session is told never to write `sorry` outside the given lemmas ([scheduler.md](scheduler.md#hole-sessions-plan-change-ca10)), and the
+  `lean_check` tool asks for `sorry` on what is not proved yet; adding `sorry` again and again to lower the errors is the move of run 7.
 - **No fall in errors.** Over the last `OSCILLATION_WINDOW` (3) checks Lean answered, neither of the two later ones is below the first (`fewerThan`). Error
   counts 0, 5, 0 and 3, 3, 3 and 2, 4, 3 oscillate; 5, 4, 3 and 3, 5, 2 fall; with no error, a `sorry` count of 3, 2, 1 falls. Comparing with the first of the
   three, not step by step, is what catches 0, 5, 0, whose last step is a fall.
