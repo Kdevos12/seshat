@@ -22,9 +22,11 @@ import { isTurnEnded, type Turn } from "./turns.ts";
  * `aborted` (another prover found it, or the run was stopped), `error`, `turn` (the consortium turn
  * ended: the session stops after the response in flight, with no request for notes), `stuck` (cold restarts, `SessionOptions.stuck`: the same
  * failure on the same goal in several checks in a row), `refused_checks` (plan change IS5: `REFUSED_CHECKS_END` checks in a row that the harness refused
- * before Lean ran them, a `refused_checks` impasse whose action is `stop_session`), or `line:<id>` (an enabled line's `afterCheck` stopped it).
+ * before Lean ran them, a `refused_checks` impasse whose action is `stop_session`), `oscillation` (plan change IS4, `SessionOptions.oscillation`: the checks
+ * Lean answered show no fall in errors over `OSCILLATION_WINDOW` checks, or a rising `sorry` count; an `oscillation` impasse whose action is `stop_session`),
+ * or `line:<id>` (an enabled line's `afterCheck` stopped it).
  */
-export type SessionStop = "model" | "turns" | "context" | "budget" | "solved" | "aborted" | "error" | "turn" | "stuck" | "refused_checks" | `line:${string}`;
+export type SessionStop = "model" | "turns" | "context" | "budget" | "solved" | "aborted" | "error" | "turn" | "stuck" | "refused_checks" | "oscillation" | `line:${string}`;
 
 export interface SessionLimits {
   /** Model responses in one session. */
@@ -154,6 +156,18 @@ export interface SessionOptions {
    * (`reportImpasse`, with the session as its occurrence). Absent: the table's action, with nothing journaled.
    */
   impasse?: (report: { kind: ImpasseKind; evidence: readonly string[] }) => ImpasseAction;
+  /**
+   * Oscillation (plan change IS4, documentation/m0-loop.md, "Oscillation"): the session watches the checks that Lean answered and ends as `oscillation`, an
+   * `oscillation` impasse reported through `impasse`, when the last `OSCILLATION_WINDOW` of them show no fall (`oscillationOf`) or the `sorry` count rose
+   * from one to the next; its result then carries its best checked state (`best`). Set by hole sessions only. Absent: off.
+   */
+  oscillation?: boolean;
+}
+
+/** What a check that Lean answered left in the file (plan change IS4): Lean's errors and the `sorry` it reports. */
+export interface CheckedState {
+  errors: number;
+  sorries: number;
 }
 
 export interface SessionResult {
@@ -179,6 +193,11 @@ export interface SessionResult {
   holes?: number[];
   /** The failure class of the checks that ended the session as `stuck`. */
   stuckClass?: string;
+  /**
+   * With `SessionOptions.oscillation`: the session's best checked state (fewest errors, then fewest `sorry`, the earliest on a tie, `fewerThan`) among the
+   * checks Lean answered, with the regions of that check and its number among them (from 1). Absent: the option is off, or Lean answered no check.
+   */
+  best?: CheckedState & { submission: Submission; check: number };
   error?: string;
 }
 
@@ -216,6 +235,35 @@ export function refusedRuleNotice(rule: string): string {
 /** What the session is told when it ends on its `REFUSED_CHECKS_END`th refused check in a row. */
 export const REFUSED_CHECKS_STOP = `The harness ends this session: ${REFUSED_CHECKS_END} checks in a row were refused before Lean ran them.`;
 
+/** Oscillation (plan change IS4): the checks Lean answered that the rule of no fall reads, the last ones. */
+export const OSCILLATION_WINDOW = 3;
+
+/** Whether state `a` is strictly better than `b` (plan change IS4): fewer errors, or as many errors and fewer `sorry` (a closed subgoal). */
+export function fewerThan(a: CheckedState, b: CheckedState): boolean {
+  return a.errors !== b.errors ? a.errors < b.errors : a.sorries < b.sorries;
+}
+
+/**
+ * Whether the checks Lean answered, in order, oscillate (plan change IS4, documentation/m0-loop.md, "Oscillation"): the reason, or undefined. Two rules, read
+ * at each check: the `sorry` count rose from the check before; or, over the last `OSCILLATION_WINDOW` checks, neither of the later ones is below the first
+ * (`fewerThan`: fewer errors, or as many and fewer `sorry`), so that the window shows no fall in errors. Error counts 0, 5, 0 oscillate; 5, 4, 3 fall; with
+ * no error, a `sorry` count that falls (3, 2, 1) falls.
+ */
+export function oscillationOf(states: readonly CheckedState[]): string | undefined {
+  const now = states.at(-1);
+  const before = states.at(-2);
+  if (now === undefined || before === undefined) return undefined;
+  if (now.sorries > before.sorries) return `the sorry count rose from ${before.sorries} to ${now.sorries} between two checks Lean answered`;
+  if (states.length < OSCILLATION_WINDOW) return undefined;
+  const window = states.slice(-OSCILLATION_WINDOW);
+  const first = window[0] as CheckedState;
+  if (window.slice(1).some((state) => fewerThan(state, first))) return undefined;
+  return `no fall in errors over the last ${OSCILLATION_WINDOW} checks Lean answered (errors ${window.map((state) => state.errors).join(", ")})`;
+}
+
+/** What the session is told when it ends as `oscillation`. */
+export const OSCILLATION_STOP = "The harness ends this session: its checks oscillate (no fall in errors, or a sorry added). The next session starts from its best checked state.";
+
 /** One session of a prover: a fresh pi agent with `lean_check` and the run's other tools. */
 export async function runSession(o: SessionOptions): Promise<SessionResult> {
   const cost: TokenCost = { usd: 0, inputTokens: 0, outputTokens: 0 };
@@ -227,7 +275,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
   let accepted = false;
   let failure: string | undefined;
   let unreachable = 0;
-  let limit: "turns" | "context" | "budget" | "turn" | "stuck" | "refused_checks" | undefined;
+  let limit: "turns" | "context" | "budget" | "turn" | "stuck" | "refused_checks" | "oscillation" | undefined;
   let stuckClass: string | undefined;
   let streak: { key: string; n: number } | undefined;
   let wrappingUp = false;
@@ -298,6 +346,25 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
     return refusedCheck(rule, false);
   };
   const withNotice = (text: string, notice: string | undefined): string => (notice === undefined ? text : `${text}\n\n${notice}`);
+  // Oscillation (plan change IS4, `o.oscillation`): the states of the checks Lean answered, in order, and the best of them with its regions. A refused check,
+  // a timeout or a server error is no check here.
+  const measured: CheckedState[] = [];
+  let best: (CheckedState & { submission: Submission; check: number }) | undefined;
+  /** One more check that Lean answered: the notice that ends the session when the checks oscillate (an `oscillation` impasse whose action is `stop_session`). */
+  const oscillationCheck = (state: CheckedState): string | undefined => {
+    const reason = oscillationOf(measured);
+    if (reason === undefined || limit !== undefined) return undefined;
+    const states = measured.slice(-OSCILLATION_WINDOW);
+    const evidence = [
+      reason,
+      `errors by check: ${states.map((s) => s.errors).join(", ")}; sorry by check: ${states.map((s) => s.sorries).join(", ")} (the last ${states.length} of ${measured.length} checks Lean answered)`,
+      ...(best === undefined ? [] : [`best checked state: check ${best.check}, ${best.errors} error(s), ${best.sorries} sorry; the last: ${state.errors} error(s), ${state.sorries} sorry`]),
+    ];
+    const action = o.impasse === undefined ? impasseAction("oscillation") : o.impasse({ kind: "oscillation", evidence });
+    if (action !== "stop_session") return undefined;
+    limit = "oscillation";
+    return OSCILLATION_STOP;
+  };
   const doCheck = async (given: { aux: string; proof: string; strategy?: unknown }, signal?: AbortSignal): Promise<AgentToolResult<{ summary: string }>> => {
     lspCalls = 0;
     turnsAtCheck = turns;
@@ -356,6 +423,15 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
       report = result.report;
       // Only a check that Lean answered says how many holes the file has left: a refused check, a timeout or a server error says nothing (IS5).
       if (report.leanStatus !== undefined && LEAN_ANSWERS.includes(report.leanStatus)) holes.push(report.sorries.length);
+      // The state of a check that Lean answered, for the rule on oscillation (IS4); the best one keeps the regions the model checked.
+      const state: CheckedState | undefined =
+        o.oscillation === true && report.leanStatus !== undefined && LEAN_ANSWERS.includes(report.leanStatus)
+          ? { errors: report.messages.filter((m) => m.severity === "error").length, sorries: report.sorries.length }
+          : undefined;
+      if (state !== undefined) {
+        measured.push(state);
+        if (best === undefined || fewerThan(state, best)) best = { ...state, submission, check: measured.length };
+      }
       // A check the screen refused before Lean ran it is one more in the row of refused checks (IS5); a check Lean ran ends the row.
       const refusal = report.leanStatus === undefined ? refusedCheck(report.reasons.join("; ") || "no reason given") : undefined;
       if (report.leanStatus !== undefined) refusedRow = 0;
@@ -420,8 +496,10 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
           }
         }
       }
+      // A session that has its work, or ends for another reason, does not oscillate: the rule reads only a check that leaves the session going (IS4).
+      const oscillation = state !== undefined && !accepted && !completed && failure === undefined && lineStop === undefined && !(signal?.aborted ?? false) ? oscillationCheck(state) : undefined;
       return {
-        content: [{ type: "text", text: [formatCheck(report), ...(rewriteNote === undefined ? [] : [rewriteNote]), ...(battery === undefined ? [] : [battery]), ...(appended === undefined || appended === "" ? [] : [appended]), ...(lineNotice === undefined ? [] : [lineNotice]), ...(refusal === undefined ? [] : [refusal])].join("\n\n") }],
+        content: [{ type: "text", text: [formatCheck(report), ...(rewriteNote === undefined ? [] : [rewriteNote]), ...(battery === undefined ? [] : [battery]), ...(appended === undefined || appended === "" ? [] : [appended]), ...(lineNotice === undefined ? [] : [lineNotice]), ...(refusal === undefined ? [] : [refusal]), ...(oscillation === undefined ? [] : [oscillation])].join("\n\n") }],
         details: { summary: summarizeCheck(report) },
         ...(result.accepted || completed || failure !== undefined || lineStop !== undefined || limit === "turn" ? { terminate: true } : {}),
       };
@@ -603,7 +681,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
     beforeToolCall: async () =>
       wrappingUp ? { block: true, reason: "The session is over: write your notes as text, without calling a tool." } : undefined,
     finishTurn: () => {
-      if (wrappingUp || accepted || failure !== undefined || lineStop !== undefined || o.signal.aborted || limit === "refused_checks") return { action: "end" };
+      if (wrappingUp || accepted || failure !== undefined || lineStop !== undefined || o.signal.aborted || limit === "refused_checks" || limit === "oscillation") return { action: "end" };
       if (o.ledger.exhausted) limit = "budget";
       else if (o.turn?.ended !== undefined) limit = "turn";
       else if (turns >= o.limits.turns) limit = "turns";
@@ -654,6 +732,7 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
       submissions,
       ...(holes.length > 0 ? { holes } : {}),
       ...(stop === "stuck" && stuckClass !== undefined ? { stuckClass } : {}),
+      ...(best !== undefined ? { best } : {}),
       ...(declared !== undefined ? { declaredStrategy: declared } : {}),
       ...(retries > 0 ? { retries } : {}),
       messages: agent.state.messages,

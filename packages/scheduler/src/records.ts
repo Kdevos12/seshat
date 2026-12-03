@@ -150,6 +150,13 @@ export interface SessionRecord {
   argument?: string;
   /** A hole session: Lean's errors plus `sorry` at its first and last check that Lean ran (`HoleSessionResult.progress`). */
   progress?: { first: number; last: number };
+  /**
+   * A hole session that ended as `oscillation` (plan change IS4): its best checked state, the blob of `{aux, proof}` of that check (`state`) with its errors and
+   * `sorry`. The next session on the hole starts from the best such state of the hole's sessions. Read from the journal, so a resumed run starts the same way.
+   */
+  best?: { state: string; errors: number; sorries: number };
+  /** A hole session's heuristic card (IS4: the session after an oscillation), by id: the next such session avoids it. */
+  card?: string;
   /** The session was the external coding agent's (plan change EA3): which agent, over which transport, its rounds and what it reported of its cost. */
   external?: { agent: string; transport: string; rounds: number; usage?: { usd: number; tokens?: number }; unmetered?: boolean; reason?: string };
 }

@@ -345,6 +345,34 @@ the row.
 A session whose checks Lean runs is unchanged. `orchestrator/test/refused-checks.test.ts` runs it with a simulated workbench and in a run, and
 `hole-session.test.ts` in a hole session; not run against a real Lean or model.
 
+### Oscillation
+
+Plan change IS4, Ruling 49. In run 7 a hole session's error counts went 0, 5, 0, a `sorry` was added to lower them, and all 22 hole sessions ended `too_hard`
+by their turns: a session that goes back and forth spends its turns and the next session starts the same way. With `SessionOptions.oscillation` (set by hole
+sessions only, `hole-session.ts`) `runSession` reads each check that **Lean answered** (`LEAN_ANSWERS`: `valid`, `sorry` or `lean_error`; a check refused before
+Lean (IS5), a timeout or a server error is no check here) as a state, Lean's errors and the `sorry` it reports (`CheckedState`), and orders states by
+`fewerThan`: fewer errors, or as many errors and fewer `sorry` (a closed subgoal). After each such check, `oscillationOf` reads two rules:
+
+- **A `sorry` added.** The `sorry` count rose from the check Lean answered before. A hole session is told never to write `sorry` outside the given lemmas
+  ([scheduler.md](scheduler.md#hole-sessions-plan-change-ca10)), so a rise is the move of run 7.
+- **No fall in errors.** Over the last `OSCILLATION_WINDOW` (3) checks Lean answered, neither of the two later ones is below the first (`fewerThan`). Error
+  counts 0, 5, 0 and 3, 3, 3 and 2, 4, 3 oscillate; 5, 4, 3 and 3, 5, 2 fall; with no error, a `sorry` count of 3, 2, 1 falls. Comparing with the first of the
+  three, not step by step, is what catches 0, 5, 0, whose last step is a fall.
+
+A check that accepts the file, that does the line's work (`afterCheck` stops the session), that ends it otherwise (an error, a line, the turn, `stuck`) or that
+comes after the session's limit was set is not read. When a rule holds, the session reports an `oscillation` impasse (`SessionOptions.impasse`, with the
+reason, the error and `sorry` counts of the window and the best state as evidence, [scheduler.md](scheduler.md#impasses)); the policy table's action is
+`stop_session`, so the answer ends with `OSCILLATION_STOP` and the session ends after that turn with the stop `oscillation`, with no request for notes. Its
+result carries `best`: the **best checked state**, the first check with the fewest errors and then the fewest `sorry`, with the regions the model checked
+(before the classical battery touched them). The hole session hands it to M12, which records it and starts the next session on the hole from it, with a
+heuristic card no earlier session on the hole had ([scheduler.md](scheduler.md#a-session-that-oscillates-plan-change-is4)).
+
+**Prover sessions do not use it.** A prover is told to check its skeleton with `sorry` for what is not proved yet (`SUBMIT_NOW`, the `proof` parameter of
+`lean_check`), so a rising `sorry` count is its method, not a sign; M6's `SessionWatch` ([guards.md](guards.md)) already watches its sessions for a strategy that
+makes no Lean progress. The option is generic, so a prover could set it in one line, but none does. A session without the option, and a hole session whose
+errors fall, is unchanged. `orchestrator/test/oscillation.test.ts` runs the rule, a session with a simulated workbench, and a run with three hole sessions and a
+resume; not run against a real Lean or model.
+
 ### The state card
 
 A session that starts on long notes starts on what the model chose to remember. With `RunConfig.stateCard` (plan change CA7; `card.ts` of

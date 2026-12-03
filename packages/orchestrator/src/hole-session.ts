@@ -59,6 +59,11 @@ export interface HoleSessionDeps {
   transcript?: (sessionId: string, messages: AgentMessage[]) => void;
   /** The library line's section and tool for the hole, searched by its statement (`ProblemLines.openHole`). Absent: none. */
   library?: (focus: { theorem: string; statement: string }) => Promise<OpenedSession>;
+  /**
+   * The heuristic card of a session that follows an oscillation (plan change IS4, `HoleSessionRequest.card`): a card of the run's bank for the hole's
+   * statement, none of `avoid` (`holeCard` of `cards.ts`), as its id and its briefing section. Undefined: no card is left. Absent: no card.
+   */
+  card?: (focus: { statement: string; avoid: readonly string[] }) => { id: string; title: string; text: string } | undefined;
 }
 
 /** The arguments of `hole_verdict`. */
@@ -108,6 +113,9 @@ export async function runHoleSession(d: HoleSessionDeps, request: HoleSessionReq
   const sessionId = `hole_${newId("hs")}`;
   // What a prover's session is given when the run has it (plan change DP4): the library's section and tool for this hole, the push of `lean.search` hits, the battery.
   const library = d.library === undefined ? undefined : await d.library({ theorem: request.name ?? "", statement: real.sketch.statement });
+  // A session that follows an oscillation gets a card that no earlier session on the hole had (IS4); none is left: no card, and the prompt alone asks for another approach.
+  const card = request.card === undefined || d.card === undefined ? undefined : d.card({ statement: real.sketch.statement, avoid: request.card.avoid });
+  const sections = [...(card === undefined ? [] : [card]), ...(library?.sections ?? [])];
   const result = await runSession({
     models: d.models,
     model,
@@ -115,7 +123,7 @@ export async function runHoleSession(d: HoleSessionDeps, request: HoleSessionReq
     ...(d.role?.temperature !== undefined ? { temperature: d.role.temperature } : {}),
     ...(d.role?.topP !== undefined ? { topP: d.role.topP } : {}),
     systemPrompt: HOLE_SYSTEM,
-    prompt: `${request.prompt}${(library?.sections ?? []).map((section) => `\n\n# ${section.title}\n${section.text}`).join("")}`,
+    prompt: `${request.prompt}${sections.map((section) => `\n\n# ${section.title}\n${section.text}`).join("")}`,
     workbench: bench,
     attemptId: sessionId,
     actor: d.actor,
@@ -157,7 +165,9 @@ export async function runHoleSession(d: HoleSessionDeps, request: HoleSessionReq
     ...(d.sorryBattery !== undefined ? { sorryBattery: sessionSorryBattery(d.journal, bench, undefined, d.sorryBattery, ["proof"]) } : {}),
     ...(d.leanSearch !== undefined ? { appendToCheck: d.leanSearch.forSession() } : {}),
     ...(d.checkTimeoutSec !== undefined ? { checkTimeoutSec: d.checkTimeoutSec } : {}),
-    // Checks refused in a row (IS5) are an impasse of this session, journaled once with the session as its occurrence; the table's action is taken.
+    // A hole session ends early when its checks oscillate (IS4): no fall in errors over three checks Lean answered, or a `sorry` added.
+    oscillation: true,
+    // Checks refused in a row (IS5) and an oscillation (IS4) are impasses of this session, journaled once with the session as their occurrence; the table's action is taken.
     impasse: (report) => {
       const occurrence = `hole session ${request.key}`;
       return reportImpasse(d.journal, { problemId: d.problemId, claimId: request.claimId, kind: report.kind, evidence: [...report.evidence, occurrence] }, { occurrence }).action;
@@ -189,5 +199,8 @@ export async function runHoleSession(d: HoleSessionDeps, request: HoleSessionReq
     accepted: checks.accepted,
     ...(verdict !== undefined ? { verdict } : {}),
     ...(checks.progress !== undefined ? { progress: checks.progress } : {}),
+    // The best checked state of a session that oscillated, from which the next session on the hole starts (IS4).
+    ...(result.stop === "oscillation" && result.best !== undefined ? { best: { submission: result.best.submission, errors: result.best.errors, sorries: result.best.sorries } } : {}),
+    ...(card !== undefined ? { card: card.id } : {}),
   };
 }

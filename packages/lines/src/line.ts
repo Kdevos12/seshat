@@ -449,6 +449,11 @@ export interface HoleSessionRequest {
    * `deeper` model and settings serve depth 1 or more (plan change MM1), and the session's `model_call.finished` events record it when it is 1 or more.
    */
   depth?: number;
+  /**
+   * The session follows one whose checks oscillated (plan change IS4): it gets a heuristic card of the run's bank for the hole's statement, none of `avoid`
+   * (the cards earlier sessions on the hole had), after the prompt; no card when none is left. The id is in `HoleSessionResult.card`. Absent: no card.
+   */
+  card?: { avoid: readonly string[] };
 }
 
 /** What a hole session says through its `hole_verdict` tool. The verdict is the model's claim; nothing here is a status. */
@@ -480,6 +485,13 @@ export interface HoleSessionResult {
    * the work (plan change VL3); it is no status.
    */
   progress?: { first: number; last: number };
+  /**
+   * The session ended as `oscillation` (plan change IS4): its best checked state among the checks Lean answered, fewest errors then fewest `sorry`, with
+   * the regions of that check. The next session on the hole starts from it. Absent otherwise.
+   */
+  best?: { submission: Submission; errors: number; sorries: number };
+  /** The heuristic card the session was given (`HoleSessionRequest.card`), by id. Absent: none. */
+  card?: string;
 }
 
 export interface HolePreflightRequest {

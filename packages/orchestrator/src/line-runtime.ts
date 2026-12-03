@@ -38,8 +38,10 @@ import type { LeanSearchPush } from "@seshat/lean-search";
 import { type Draw, type DrawItem, type DrawOptions, type MemoryStore, type ModelRanking, recordAcceptedLemmas } from "@seshat/memory";
 import { messageOf, type Registry, RegistryLeanChecker } from "@seshat/registry";
 import { isInterrupted } from "@seshat/lines";
+import { heuristicSection } from "@seshat/fleet";
 import { ladderDue, NO_PROGRESS, plannerRounds, progressed, type Progress, progressOf, type Rung, rungsOf, routingInfo, type TaskLedger, taskInfo, DEFAULT_FRACTIONS } from "@seshat/scheduler";
 import { type BudgetGate, reportImpasse } from "./budget-gate.ts";
+import { holeCard } from "./cards.ts";
 import type { Ledger } from "./budget.ts";
 import { problemDecide } from "./decide.ts";
 import { runChild } from "./child.ts";
@@ -397,6 +399,12 @@ export class ProblemLines {
                       ...(o.sorryBattery !== undefined ? { sorryBattery: o.sorryBattery } : {}),
                       ...(o.transcript !== undefined ? { transcript: o.transcript } : {}),
                       library: (focus) => this.openHole(focus, request.key),
+                      // The card of a session that follows an oscillation (IS4): the bank's first card for the hole's statement that no earlier session on it had.
+                      // A hole session has none of the tools a card may name, so its section names none.
+                      card: (focus) => {
+                        const card = holeCard(o.registry, focus.statement, focus.avoid);
+                        return card === undefined ? undefined : { id: card.id, ...heuristicSection({ ...card, tools: [] }) };
+                      },
                       workbench: (claimId) => o.benches.workbenchFor(claimId, false, own),
                       ...(o.turn !== undefined ? { turn: o.turn } : {}),
                       ...(o.prices !== undefined ? { prices: o.prices } : {}),

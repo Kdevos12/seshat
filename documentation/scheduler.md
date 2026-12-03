@@ -213,7 +213,7 @@ Each hole session ends with one verdict, a memory node of kind `hole_verdict` (`
 - `proved`: the work is done (above) on a hole with dependencies, or `validate` accepted the proof of a hole with none, or the battery proved the hole. A hole with no dependency whose file is done but which `validate` refused (a forbidden tactic, an axiom) is `too_hard`, with the validator's reasons in the session record;
 - `statement_wrong`: the prover says so through `hole_verdict`. If it gives a Lean proof of the negation (`negation_proof`), the line sends it through `validate` with the negation flag; only when it passes is the node marked `negationValidated` and the claim's negation `computed` (a valid negation validation; the certifier alone makes it `refuted`);
   the hole then gets no more sessions. If it gives only an argument, a tool's counterexample, or a proof Lean refuses, the verdict is still recorded, with a **`suspect_false` evidence node** on the claim (`checked: false`), and **no status changes**;
-- `too_hard`: the session ended (turns, budget, or the model stopping) with no proof, or the model said so. Its node and its session record carry `reason` (`HOLE_TOO_HARD_REASONS` of `@seshat/core`, plan change LP5): `turns` (the session reached its `holeTurns`, or its context limit), `budget` (the money ran out) or `model_said` (the model said `too_hard`, or ended the session itself with no proof); the report's Loop section counts the `too_hard` verdicts by reason, and `harness audit` writes `too_hard (turns)` in its verdict counts. A node written before the field has no reason. A session that ends without saying anything is `too_hard`, and so is one that the harness ended on its third refused check in a row (its record has `stop: "refused_checks"`, reason `model_said`; IS5, [m0-loop.md](m0-loop.md#refused-checks)). A `proved` that the model says without a last check that shows it is `too_hard`. A session that ends in an error (an exception, or the model or Lean could not be reached) is no verdict: its record has `stop: "error"` and no `hole_verdict` node is written; the session counts against the hole's limit.
+- `too_hard`: the session ended (turns, budget, or the model stopping) with no proof, or the model said so. Its node and its session record carry `reason` (`HOLE_TOO_HARD_REASONS` of `@seshat/core`, plan change LP5): `turns` (the session reached its `holeTurns`, or its context limit), `budget` (the money ran out) or `model_said` (the model said `too_hard`, or ended the session itself with no proof); the report's Loop section counts the `too_hard` verdicts by reason, and `harness audit` writes `too_hard (turns)` in its verdict counts. A node written before the field has no reason. A session that ends without saying anything is `too_hard`, and so is one that the harness ended on its third refused check in a row (its record has `stop: "refused_checks"`, reason `model_said`; IS5, [m0-loop.md](m0-loop.md#refused-checks)) or because its checks oscillated (`stop: "oscillation"`, reason `model_said`; IS4, [below](#a-session-that-oscillates-plan-change-is4)). A `proved` that the model says without a last check that shows it is `too_hard`. A session that ends in an error (an exception, or the model or Lean could not be reached) is no verdict: its record has `stop: "error"` and no `hole_verdict` node is written; the session counts against the hole's limit.
 
 The session record's `ok` means that `validate` accepted the proof in that session; a hole's work done on stubs is its own field, `workDone` (the price book counts either as a success).
 
@@ -341,6 +341,36 @@ The screen reads statements only, never decides a status, and a proof run whose 
 `long-proof.test.ts` runs it with the simulated Lean and the faux model: a hole past the hypotheses threshold gets no task and is redrafted at once, and the
 redraft's own ill-posed hole is neither redrafted nor worked; a statement past the character threshold with DP7 off counts as failed for the refinement round; a
 first step that is the theorem is drafted once more, and a second such draft goes to the round; with the thresholds off, or under them, nothing changes.
+
+## A session that oscillates (plan change IS4)
+
+Ruling 49. In run 7 a hole session's error counts went 0, 5, 0, a `sorry` was added to lower them, and 22 of 22 holes ended `too_hard` by their turns; the next
+session on a hole started as the last had, from nothing. A hole session now **ends early as `oscillation`** when its last three checks that Lean answered show
+no fall in errors, or when its `sorry` count rises from one such check to the next (the rule is `runSession`'s, [m0-loop.md](m0-loop.md#oscillation); refused
+checks do not count). It reports an `oscillation` impasse on the hole, with the hole session's key as its occurrence ([Impasses](#impasses)); the table's action,
+`stop_session`, ends that session. Its verdict is `too_hard` with the reason `model_said` (its record has `stop: "oscillation"`), so it is no session cut by its
+turns and gets no continuation (LP5, VL3).
+
+- **What is recorded.** The session's `m12_session` record holds its **best checked state**, `best` `{ state, errors, sorries }`: the blob of `{aux, proof}` of
+  the first of its checks Lean answered with the fewest errors and then the fewest `sorry`, with those counts. A session's heuristic card, when it had one, is
+  its `card` (an id). Both are in the journal, so a resumed run starts the next session the same way; nothing is kept beside it.
+- **The next session starts from the best state.** When a hole's last session (one that ended in an error, which is tried again, is skipped) ended as `oscillation`, `holeStart` takes the best of the `best` states of the
+  hole's sessions (fewest errors, then fewest `sorry`, the latest on a tie) and the prompt ends with it (`startSection`): the session was stopped because its
+  checks oscillated; start from this state, session k's check with its counts, not from where the last one ended; its AUX and PROOF regions (each cut at
+  `HOLE_START_CHARS`, 4000 characters); check it first, take another approach, and do not add `sorry` to lower the error count. A missing blob gives no state
+  (the card is still changed).
+- **With a different card.** Hole sessions had no card. The session after an oscillation asks for one (`HoleSessionRequest.card`, `avoid`: the cards the hole's
+  sessions had) and the orchestrator adds it after the prompt as the fleet's sessions have it (`heuristicSection`, the tools a card names left out, since a hole
+  session has none of them): `holeCard` of `cards.ts`, the first card of the run's bank (built-in and pack cards) whose condition holds on the hole's statement
+  after one session, the cards that key on the statement's features first, none of `avoid`, with no draw, so a resumed run gets the same card. The oscillating
+  session that had no card is thus followed by one with a card, and one that had a card by one with another. **Fallback:** when every card that applies is
+  avoided, the session gets no card, and the prompt's own request for another approach stands alone.
+
+A hole session whose errors fall, or that ends for another reason, is unchanged, and so is the session after it; a prover's session does not use the rule
+([m0-loop.md](m0-loop.md#oscillation)). The impasse and the restart change no claim's status. `orchestrator/test/oscillation.test.ts` runs it with the simulated
+Lean and the faux model: two oscillating sessions stop after three of their twelve responses, the second and third start from the first's best state (not from
+the last state, nor from the second's worse best) with two different cards, and a resume cut between the sessions starts the third the same way. Not run
+against a real Lean or model.
 
 ## Suspicion has a price (plan change VL4)
 
@@ -481,7 +511,7 @@ setup; and with the setting present but nothing handed over the requests and the
 | `localDefs` | false | the draft (and a hole's redraft) may declare definitions in a DEFS region, screened before Lean; each hole naming one carries it; with `freeze` the draft's are locked once checked (`fromInformal` or `redraftDepth`; VL5a; `longProof` sets it) |
 | `seed` | null | the scheduler's draws |
 
-What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`; for a lifted draft whose screen found ill-posed holes `illPosed`, and for a second result `again`, IS3; for a person's Lean sketch `human`, `by` and `file`, VL6), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for the external coding agent's session also `external`, EA3),
+What M12 records: `m12_sketch` (a sketch; `editsOutsideRegions` and `leanHoles`, the check's flags; with blueprints also `blueprint`, `uses`, `failureClass`, `dropped`; with `refine` also `depth`, `errors`, and for a planner's blueprint `planner`, `refinedFrom`, `round`; for a repair `repairOf`; for the draft from the informal proof `planner`, `fromInformal` and `lifted`, and for a hole's local redraft also `redraftOf`; for a draft that was not kept `discarded`; for a lifted draft whose screen found ill-posed holes `illPosed`, and for a second result `again`, IS3; for a person's Lean sketch `human`, `by` and `file`, VL6), `m12_session` (a session; with blueprints also `stop`, `turns`, `verdict`, `workDone`, `work`, `workHash`, `negationValidated`, `argument`; for a session that oscillated `best`, and for one that had a heuristic card `card`, IS4; for the external coding agent's session also `external`, EA3),
 `m12_subsumption`, `m12_preflight`, `m12_refine_stop` (a planner call that failed), `hole_verdict`, `suspect_false`. All are facts, none a status, none learned.
 
 ## Inner provers and tasks (PC4 item 1)
@@ -613,7 +643,9 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
   ill-posed holes this way ([IS3](#an-ill-posed-hole-is-screened-at-the-lift-plan-change-is3)).
 - **From a session.** A prover's session and a hole session report `refused_checks` (plan change IS5, [m0-loop.md](m0-loop.md#refused-checks)): the third check
   in a row that the harness refused before Lean ran it, once for each session (the attempt, or the hole session's key, is the occurrence); the action,
-  `stop_session`, ends that session, and a hole session that ends so has the verdict `too_hard`.
+  `stop_session`, ends that session, and a hole session that ends so has the verdict `too_hard`. A hole session also reports `oscillation` (plan change IS4,
+  [A session that oscillates](#a-session-that-oscillates-plan-change-is4)), once for each session: its `stop_session` ends it, and the next session on the hole
+  starts from the best checked state with a different card.
 - **Where it shows.** `harness report` has a paragraph "Impasses" and the campaign digest a section of the same name ([campaign.md](campaign.md#the-digest)): the problem, the kind, the action, the first line of evidence.
 - **Trust.** An impasse is a scheduling decision, never a status: no action changes a claim; a status changes only through `validate`, and only the certifier's kernel replay makes `proved` or `refuted` ([trust.md](trust.md)).
 

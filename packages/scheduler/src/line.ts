@@ -359,6 +359,30 @@ function stepOf(problem: ProblemContext, claimId: string): string | undefined {
   return undefined;
 }
 
+/** Where a hole session after an oscillation starts (plan change IS4): the regions of the best checked state, its counts and the session that reached it. */
+export interface HoleStart {
+  aux: string;
+  proof: string;
+  errors: number;
+  sorries: number;
+  session: number;
+}
+
+/** The characters of each region of the best checked state that the prompt shows (IS4); a longer region is cut, with a line that says so. */
+export const HOLE_START_CHARS = 4000;
+
+/** The prompt's section for the session after an oscillation (plan change IS4): the best checked state, and the request for another approach. */
+export function startSection(start: HoleStart): string {
+  const region = (text: string): string => (text.length <= HOLE_START_CHARS ? text : `${text.slice(0, HOLE_START_CHARS)}\n-- (cut here)`);
+  return [
+    "The harness stopped the last session on this lemma: its checks oscillated (the errors did not fall over three checks, or a sorry was added to lower them).",
+    `Start from the best state the sessions on this lemma reached, not from where the last one ended: session ${start.session}'s check, where Lean reported ${start.errors} error(s) and ${start.sorries} sorry (the given lemmas' included). Its regions:`,
+    start.aux.trim() === "" ? "AUX: empty." : `AUX:\n\`\`\`lean\n${region(start.aux)}\n\`\`\``,
+    `PROOF:\n\`\`\`lean\n${region(start.proof)}\n\`\`\``,
+    "Check it first with lean_check, then take another approach than the one that oscillated. Do not add sorry to lower the error count.",
+  ].join("\n");
+}
+
 /** Why a hole session ended `too_hard`: the model said so, or the session was cut by its turns (or its context), or by the money, or the model ended it with no proof (`HOLE_TOO_HARD_REASONS`). */
 function tooHardReason(result: Pick<HoleSessionResult, "stop" | "verdict">): HoleTooHardReason {
   if (result.verdict?.verdict === "too_hard") return "model_said";
@@ -1404,7 +1428,7 @@ export function createM12Line(): Line {
     return { checked: check.checked, reason: check.reason };
   }
 
-  function holePrompt(problem: ProblemContext, work: Work, s: Settings, info: HoleInfo, claimStatement: string, session: number, limit: number, turns: number, failures: readonly string[], step?: string): string {
+  function holePrompt(problem: ProblemContext, work: Work, s: Settings, info: HoleInfo, claimStatement: string, session: number, limit: number, turns: number, failures: readonly string[], step?: string, start?: HoleStart): string {
     const own = problem.memory.claim(info.claimId)?.header ?? work.header;
     // The blueprint's context (definitions and proved lemmas the hole names) is the end of the claim's header: shown whole, apart from the problem's own header, which may be cut.
     // With frozen links the proved lemmas of that context are shown by their statements (`lockedStatements`): a long header no longer pushes them out of the prompt, and their proofs are not the session's reading.
@@ -1424,7 +1448,34 @@ export function createM12Line(): Line {
       `Start with lean_check(aux, proof)${info.deps.length > 0 ? ", whose aux begins with the given lemmas" : ""}; then change it with lean_edit. The work is done when Lean reports no error${info.deps.length > 0 ? " and the only sorry are in the given lemmas" : " and no sorry is left"}.`,
       "To look around, the aux region may hold `#check <term>` and `example ... := ...` commands: Lean answers them, and the work counts only once they are removed.",
       failures.length > 0 ? `Earlier sessions on this lemma did not succeed:\n${boundHistory(failures).join("\n")}` : "",
+      start !== undefined ? startSection(start) : "",
     ].filter((line) => line !== "").join("\n\n");
+  }
+
+  /**
+   * Where the session after an oscillation starts (plan change IS4): the best checked state of the hole's sessions that oscillated (fewest errors, then fewest
+   * `sorry`, the latest on a tie), read from their `m12_session` records and the blob store, and the cards those sessions had. Undefined unless the hole's
+   * last session (not counting one that ended in an error) ended as `oscillation`. A state whose blob is missing is no start; the card is still changed.
+   */
+  function holeStart(problem: ProblemContext, records: readonly SessionRecord[]): { start?: HoleStart; avoid: string[] } | undefined {
+    // A session that ended in an error (an outage) is tried again and is no session here: the one before it decides.
+    if (records.filter((r) => r.stop !== "error").at(-1)?.stop !== "oscillation") return undefined;
+    const avoid = [...new Set(records.flatMap((r) => (r.card === undefined ? [] : [r.card])))];
+    let best: { record: SessionRecord; state: NonNullable<SessionRecord["best"]> } | undefined;
+    for (const record of records) {
+      const state = record.best;
+      if (state === undefined) continue;
+      if (best === undefined || state.errors < best.state.errors || (state.errors === best.state.errors && state.sorries <= best.state.sorries)) best = { record, state };
+    }
+    const stored = best === undefined ? undefined : problem.memory.blobs.get(best.state.state);
+    if (best === undefined || stored === undefined) return { avoid };
+    try {
+      const regions = JSON.parse(stored) as { aux?: unknown; proof?: unknown };
+      if (typeof regions.aux !== "string" || typeof regions.proof !== "string") return { avoid };
+      return { start: { aux: regions.aux, proof: regions.proof, errors: best.state.errors, sorries: best.state.sorries, session: best.record.session }, avoid };
+    } catch {
+      return { avoid };
+    }
   }
 
   /**
@@ -1496,7 +1547,9 @@ export function createM12Line(): Line {
       const session = mine.length + 1;
       const sessionId = `${task.taskId}:${session}`;
       const failures = mine.map((r) => clip(`- session ${r.session}: ${r.reasons.join("; ") || "no proof"}`, 300));
-      const prompt = holePrompt(problem, work, s, info, claim?.statement ?? "", session, limit, turns, failures, step);
+      // The session after an oscillation starts from the best checked state, with a card no earlier session on the hole had (IS4).
+      const restart = external ? undefined : holeStart(problem, mine);
+      const prompt = holePrompt(problem, work, s, info, claim?.statement ?? "", session, limit, turns, failures, step, restart?.start);
       let result: HoleSessionResult;
       let externalInfo: ExternalSession | undefined;
       try {
@@ -1511,7 +1564,9 @@ export function createM12Line(): Line {
         } else {
           // A hole of a hole's redraft is worked at the redraft's depth (its nesting less one): the depth a role's `deeper` serves (MM1).
           const depth = nestingOf(problem, claimId) - 1;
-          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({ claimId, prompt, turns, key: sessionId, name: info.name, done, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}) });
+          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({
+            claimId, prompt, turns, key: sessionId, name: info.name, done, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}), ...(restart !== undefined ? { card: { avoid: restart.avoid } } : {}),
+          });
         }
       } catch (error) {
         if (isInterrupted(error)) throw error;
@@ -1581,6 +1636,11 @@ export function createM12Line(): Line {
         ...(verdict === "too_hard" ? { reason: tooHardReason(result) } : {}),
         ...(negationValidated ? { negationValidated: true } : {}), ...(result.verdict?.argument !== undefined ? { argument: clip(result.verdict.argument, 400) } : {}),
         ...(result.progress !== undefined ? { progress: result.progress } : {}),
+        // An oscillation's best checked state (IS4), for the next session on the hole; the card the session had.
+        ...(result.stop === "oscillation" && result.best !== undefined
+          ? { best: { state: problem.memory.blobs.put(JSON.stringify({ aux: result.best.submission.aux, proof: result.best.submission.proof })), errors: result.best.errors, sorries: result.best.sorries } }
+          : {}),
+        ...(result.card !== undefined ? { card: result.card } : {}),
         ...(externalInfo !== undefined ? { external: externalInfo } : {}),
       };
       problem.memory.recordNode({ kind: SESSION_KIND, claimId, data: { ...record } });

@@ -59,6 +59,21 @@ export function solveCards(registry: unknown, statement: string, domains: readon
   };
 }
 
+/**
+ * The card of a hole session that follows an oscillation (plan change IS4, documentation/m0-loop.md, "Oscillation"): the first card of the bank (the built-in
+ * cards and the packs') whose condition holds on the hole's statement after one session (`attempts` 1, mode `standard`, no domain) and which is none of
+ * `avoid`, the cards that key on the statement's features first (the most features first), then in the bank's order. No draw and no model call, so a
+ * resumed run picks the same card. Undefined when every such card is in `avoid`.
+ */
+export function holeCard(registry: unknown, statement: string, avoid: readonly string[]): BankCard | undefined {
+  const features = statementFeatures(statement);
+  const keyed = (card: BankCard): number => (card.when?.features?.length ?? 0) + (card.when?.anyFeatures?.filter((f) => features.includes(f)).length ?? 0);
+  return eligibleCards(bankOf(packCardsOf(registry)), { domains: [], features, attempts: 1, depthStuck: 0, mode: "standard" }, undefined)
+    .filter((card) => !avoid.includes(card.id))
+    .map((card, order) => ({ card, order, score: keyed(card) }))
+    .sort((a, b) => b.score - a.score || a.order - b.order)[0]?.card;
+}
+
 /** What a run with `RunConfig.cards` showed, and how the problems with and without a card ended (read by the report, from the journal alone). */
 export interface CardsShown {
   /** Cards shown in first briefings. */
