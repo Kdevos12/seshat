@@ -248,7 +248,8 @@ export function fewerThan(a: CheckedState, b: CheckedState): boolean {
  * at each check: the `sorry` count rose at this check and at the one before (sorry 0, 1, 2 oscillates at the third; a single rise, a decomposition into
  * `have … := by sorry` steps, is let through, so 1, 4, 3 does not); or, over the last `OSCILLATION_WINDOW` checks, neither of the later ones is below the first
  * (`fewerThan`: fewer errors, or as many and fewer `sorry`), so that the window shows no fall in errors. Error counts 0, 5, 0 oscillate; 5, 4, 3 fall; with
- * no error, a `sorry` count that falls (3, 2, 1) falls.
+ * no error, a `sorry` count that falls (3, 2, 1) falls. A decomposition step (as many errors as the check before, more `sorry`) restarts the window: it counts
+ * from that check, so 0 errors with `sorry` 1, 4, 3, 2 does not oscillate, while errors 0, 5, 0 with `sorry` 1, 1, 2 does (the errors changed: no restart).
  */
 export function oscillationOf(states: readonly CheckedState[]): string | undefined {
   const now = states.at(-1);
@@ -258,7 +259,9 @@ export function oscillationOf(states: readonly CheckedState[]): string | undefin
   if (earlier !== undefined && now.sorries > before.sorries && before.sorries > earlier.sorries) {
     return `the sorry count rose at two checks Lean answered in a row (${earlier.sorries}, ${before.sorries}, ${now.sorries})`;
   }
-  if (states.length < OSCILLATION_WINDOW) return undefined;
+  // The window starts at the last decomposition step, if one is among the last checks: a check with as many errors as the one before and more `sorry`.
+  const step = states.findLastIndex((state, k) => k > 0 && state.errors === (states[k - 1] as CheckedState).errors && state.sorries > (states[k - 1] as CheckedState).sorries);
+  if (states.length - Math.max(step, 0) < OSCILLATION_WINDOW) return undefined;
   const window = states.slice(-OSCILLATION_WINDOW);
   const first = window[0] as CheckedState;
   if (window.slice(1).some((state) => fewerThan(state, first))) return undefined;

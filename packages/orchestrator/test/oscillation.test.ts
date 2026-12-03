@@ -30,6 +30,11 @@ describe("the rule of oscillation (IS4)", () => {
     assert.equal(oscillationOf(states([[0, 3], [0, 2], [0, 1]])), undefined, "no error, and the sorry count falls: subgoals are closed");
     assert.equal(oscillationOf(states([[3, 0], [5, 0], [2, 0]])), undefined, "back below the first of the three");
     assert.equal(oscillationOf(states([[3, 0], [3, 0]])), undefined, "two checks are no window");
+    // A decomposition step (as many errors, more sorry) restarts the window.
+    for (const n of [3, 4]) assert.equal(oscillationOf(states([[0, 1], [0, 4], [0, 3], [0, 2]].slice(0, n) as Array<[number, number]>)), undefined, `0 errors, sorry 1, 4, 3, 2: no stop at check ${n}`);
+    assert.match(oscillationOf(states([[0, 0], [0, 1], [0, 2]])) ?? "", /the sorry count rose at two checks Lean answered in a row \(0, 1, 2\)/, "0 errors, sorry 0, 1, 2 still stops at the third");
+    assert.match(oscillationOf(states([[0, 1], [5, 1], [0, 2]])) ?? "", /no fall in errors over the last 3 checks Lean answered \(errors 0, 5, 0\)/, "errors 0, 5, 0 with sorry 1, 1, 2: the errors changed, no restart");
+    assert.match(oscillationOf(states([[0, 1], [0, 4], [0, 4], [0, 4]])) ?? "", /no fall/, "a plateau after the decomposition step still stops, three checks from it");
     assert.equal(oscillationOf([]), undefined);
   });
 });

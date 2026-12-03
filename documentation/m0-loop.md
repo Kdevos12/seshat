@@ -359,7 +359,11 @@ Lean (IS5), a timeout or a server error is no check here) as a state, Lean's err
   `lean_check` tool asks for `sorry` on what is not proved yet; adding `sorry` again and again to lower the errors is the move of run 7.
 - **No fall in errors.** Over the last `OSCILLATION_WINDOW` (3) checks Lean answered, neither of the two later ones is below the first (`fewerThan`). Error
   counts 0, 5, 0 and 3, 3, 3 and 2, 4, 3 oscillate; 5, 4, 3 and 3, 5, 2 fall; with no error, a `sorry` count of 3, 2, 1 falls. Comparing with the first of the
-  three, not step by step, is what catches 0, 5, 0, whose last step is a fall.
+  three, not step by step, is what catches 0, 5, 0, whose last step is a fall. A **decomposition step**, a check with as many errors as the one Lean answered
+  before it and more `sorry`, restarts the window: the three checks count from that one, which is the window's first. So 0 errors with `sorry` 1, 4, 3, 2 does
+  not oscillate (4 is a decomposition step, then 3 and 2 fall below it), 0 errors with `sorry` 0, 1, 2 still stops at the third check by the rule above, and
+  errors 0, 5, 0 with `sorry` 1, 1, 2 still stops (its last step changed the errors, so it is no decomposition step, and 0 errors with 2 `sorry` is not below
+  0 with 1).
 
 A check that accepts the file, that does the line's work (`afterCheck` stops the session), that ends it otherwise (an error, a line, the turn, `stuck`) or that
 comes after the session's limit was set is not read. When a rule holds, the session reports an `oscillation` impasse (`SessionOptions.impasse`, with the

@@ -346,7 +346,8 @@ first step that is the theorem is drafted once more, and a second such draft goe
 
 Ruling 49. In run 7 a hole session's error counts went 0, 5, 0, a `sorry` was added to lower them, and 22 of 22 holes ended `too_hard` by their turns; the next
 session on a hole started as the last had, from nothing. A hole session now **ends early as `oscillation`** when its last three checks that Lean answered show
-no fall in errors, or when its `sorry` count rises at two such checks in a row (one rise, a decomposition into `have … := by sorry` steps, is let through; the rule is `runSession`'s, [m0-loop.md](m0-loop.md#oscillation); refused
+no fall in errors, or when its `sorry` count rises at two such checks in a row (one rise, a decomposition into `have … := by sorry` steps, is let through, and
+at as many errors it restarts the three-check window; the rule is `runSession`'s, [m0-loop.md](m0-loop.md#oscillation); refused
 checks do not count). It reports an `oscillation` impasse on the hole, with the hole session's key as its occurrence ([Impasses](#impasses)); the table's action,
 `stop_session`, ends that session. Its verdict is `too_hard` with the reason `model_said` (its record has `stop: "oscillation"`), so it is no session cut by its
 turns and gets no continuation (LP5, VL3).
