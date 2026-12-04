@@ -660,9 +660,9 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
   },
   intake: {
     group: "third-parties",
-    type: "{ literature?, hygiene?, capUsd?, capShare?, consent?: { allowed, via } }",
+    type: "{ literature?, hygiene?, fidelity?, capUsd?, capShare?, consent?: { allowed, via } }",
     default: "absent (no intake)",
-    summary: "Before any paid session: tests of the statement (vacuity, plausible, the first cases) and, with consent, a literature search and one judge call under a cap.",
+    summary: "Before any paid session: tests of the statement (vacuity, plausible, the first cases), an optional fidelity review (a back-translation judged against the source, IS9), and, with consent, a literature search and one judge call under a cap.",
     cli: ["intake", "intake-usd", "lit", "no-intake"],
     sets: "v2: hygiene on; the literature only with the person's yes (solve switch)",
     docs: "literature.md#Solve options",
@@ -672,6 +672,7 @@ export const RUN_PARAMETERS: { [K in keyof Required<RunConfig>]: ParameterInfo }
     fields: [
       "literature (boolean, absent): search the literature; --intake (run), --lit (solve)",
       "hygiene (boolean, absent): test the statement; --intake",
+      "fidelity (boolean, absent): compare the statement with its source and probe its small cases (IS9)",
       "capUsd (number in (0,1], 0.05): the judge call's cap; --intake-usd",
       "capShare (number, absent): the cap as a share of the problem budget (solve gives 0.05)",
       "consent ({ allowed, via }, absent: no): may the statement go to third parties; via bench | asked | flag",

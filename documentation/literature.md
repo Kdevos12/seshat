@@ -102,14 +102,35 @@ Tests of the statement itself, at intake and before any paid proving (`packages/
 
 The statement text a check reads is the problem's (binders and type). All three run on a simulated Lean in the tests.
 
+## Statement fidelity (IS9)
+
+Plan change IS9 (`plans/plan-change-impasse-signals.md`, Ruling 49): the formal statement may not say what was meant. With
+`intake.fidelity: true`, and a source text (`RunOptions.prose`, else the declaration's docstring), the step makes two model calls:
+
+1. **A back-translation** (`fidelity.back`, `packages/orchestrator/src/fidelity.ts`): the Lean statement, in plain mathematical English, with its
+   hypotheses and its conclusion and no judgement.
+2. **The judge** (`fidelity.review`): it compares the source with the back-translation and answers `faithful`, `restricts` (a special case, a
+   weaker or stronger form, a hypothesis added or dropped) or `differs` (another statement). `restricts` and `differs` are a mismatch.
+
+The small-instance probe is read at the same time: a `vacuity` result `vacuous`, a `plausible` `counterexample`, or a `test_lemmas` `failed`
+first case is a fidelity signal; `cheapTactics`' triviality probe (the statement closed by `rfl`, `decide`, `omega`, `simp` or `norm_num`) is a
+statement true trivially. Asking for fidelity runs the hygiene checks too, even when `hygiene` is not asked for, and records their `hygiene` nodes.
+
+A signal is a **`fidelity` impasse** ([scheduler.md](scheduler.md#impasses)): the policy's action is `ask`, so a run with a person stops the turn
+with the breakpoint `fidelity` and a fully automatic run logs it and goes on, the report and the digest listing it. It never stops a signed
+statement and never changes a claim's status. Fidelity is off unless asked for; the review's two calls are charged like any other model call
+(the sites `fidelity.back` and `fidelity.review`), and no source text means no back-translation (the probe still runs). Under `--private` the
+calls still go to the model provider (which `--private` allows), and nothing is sent to a third-party search site.
+
 ## In a run
 
 The run's configuration has two new optional fields, recorded in `run.started` only when given (`harness run` and `harness solve` do what they
 did without them):
 
-- `intake`: `{literature?, hygiene?, capUsd?, consent?}` (`IntakeConfig`, `packages/orchestrator/src/intake.ts`). `literature` is the search and
-  the judge call; `hygiene` the three checks above; `capUsd` the cap (default $0.05, at most $1); `consent` how the statement was allowed to go
-  to third parties (below). A run that asks for the literature without a `consent` is refused: absence is not a yes.
+- `intake`: `{literature?, hygiene?, fidelity?, capUsd?, consent?}` (`IntakeConfig`, `packages/orchestrator/src/intake.ts`). `literature` is the
+  search and the judge call; `hygiene` the three checks above; `fidelity` the back-translation, its judge and the probe's fidelity reading (IS9,
+  above); `capUsd` the cap (default $0.05, at most $1); `consent` how the statement was allowed to go to third parties (below). A run that asks
+  for the literature without a `consent` is refused: absence is not a yes.
 - `private`: the single place a run's privacy is read from (`RunConfig.private`, `config.json` and `run.started.config.private`).
 
 The step runs once for each problem, after the statement is checked and before the lines' `beforeProvers` and any prover: on the problem's
@@ -131,15 +152,17 @@ The statement (the words of it, not its Lean syntax) goes to the backends and, w
 
 ### What stops a run
 
-In a run with a person (`--human` or a turn limit) a settled hit ends the turn with the breakpoint `literature`, and a statement Lean proved
-vacuous with `vacuous` ([human.md](human.md#breakpoints)), before any session is paid for. In a fully automatic run both are recorded and the run
-goes on: the report (`report.md`, section "Intake") and `RESULT.md` list each problem's step, its sources (title, link, verdict, quote, with
-`settled` marked) and its hygiene, escaped as data.
+In a run with a person (`--human` or a turn limit) a settled hit ends the turn with the breakpoint `literature`, a statement Lean proved
+vacuous with `vacuous`, and a fidelity mismatch with the breakpoint `fidelity` ([human.md](human.md#breakpoints)), before any session is paid for.
+In a fully automatic run all are recorded and the run goes on: the report (`report.md`, section "Intake") and `RESULT.md` list each problem's
+step, its sources (title, link, verdict, quote, with `settled` marked) and its hygiene, escaped as data; a fidelity impasse is also in the report's
+and the digest's "Impasses".
 
 ### Interface changes (Task 36)
 
 Events `intake.consented` and `intake.finished`; node kinds `literature` and `hygiene`; capability `lit.search`; `RunConfig.intake` and
-`RunConfig.private`; `RunOptions.prose`; the turn reasons `literature` and `vacuous`; `RunReport.intake` and `Result.intake`.
+`RunConfig.private`; `RunOptions.prose`; the turn reasons `literature` and `vacuous`; `RunReport.intake` and `Result.intake`. IS9 adds the
+`fidelity` impasse, the breakpoint `fidelity` (the turn reason `impasse`), and the model-call sites `fidelity.back` and `fidelity.review`.
 
 ## Solve options
 

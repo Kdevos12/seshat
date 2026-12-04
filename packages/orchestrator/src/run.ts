@@ -1724,7 +1724,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           });
           if (step.breakpoint !== undefined && turn !== undefined) {
             // A run with a person stops here, before anything is spent on proving: the problem waits for the next turn.
-            turn.strike({ reason: step.breakpoint.reason, detail: `${entry.fullName}: ${step.breakpoint.detail}`, breakpoint: { kind: step.breakpoint.reason, problemId: entry.id } });
+            turn.strike({ reason: step.breakpoint.reason, detail: `${entry.fullName}: ${step.breakpoint.detail}`, breakpoint: { kind: step.breakpoint.kind ?? step.breakpoint.reason, problemId: entry.id } });
             return undefined;
           }
           if (step.breakpoint !== undefined) log(`${entry.fullName}: ${step.breakpoint.detail} (recorded in the report; the run goes on)`);

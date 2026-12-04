@@ -10,6 +10,7 @@ export * from "./roles.ts";
 export * from "./doctor.ts";
 export * from "./doctor-agents.ts";
 export * from "./feedback.ts";
+export * from "./fidelity.ts";
 export * from "./audit.ts";
 export * from "./cards.ts";
 export * from "./sorry-battery.ts";

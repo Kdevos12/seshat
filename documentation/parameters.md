@@ -193,13 +193,14 @@ What may leave the machine: the literature step, the private mode.
 
 | key | type | default | solve v2 | what it changes | flags | sets | docs | test | status | ui |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `intake` | { literature?, hygiene?, capUsd?, capShare?, consent?: { allowed, via } } | absent (no intake) | - | Before any paid session: tests of the statement (vacuity, plausible, the first cases) and, with consent, a literature search and one judge call under a cap. | `--intake` `--intake-usd` `--lit` `--no-intake` | v2: hygiene on; the literature only with the person's yes (solve switch) | literature.md#Solve options | `intake.test.ts` | stable | basic |
+| `intake` | { literature?, hygiene?, fidelity?, capUsd?, capShare?, consent?: { allowed, via } } | absent (no intake) | - | Before any paid session: tests of the statement (vacuity, plausible, the first cases), an optional fidelity review (a back-translation judged against the source, IS9), and, with consent, a literature search and one judge call under a cap. | `--intake` `--intake-usd` `--lit` `--no-intake` | v2: hygiene on; the literature only with the person's yes (solve switch) | literature.md#Solve options | `intake.test.ts` | stable | basic |
 | `private` | boolean | absent (no restriction) | - | Nothing of the problem is sent outside the machine and the model provider: the literature is skipped, lean.search keeps to local backends, third-party decisions and capabilities are refused. | `--private` | neither (solve passes the flag through) | capabilities.md#Third parties | `third-party.test.ts` | stable | basic |
 
 `intake`:
 
 - literature (boolean, absent): search the literature; --intake (run), --lit (solve)
 - hygiene (boolean, absent): test the statement; --intake
+- fidelity (boolean, absent): compare the statement with its source and probe its small cases (IS9)
 - capUsd (number in (0,1], 0.05): the judge call's cap; --intake-usd
 - capShare (number, absent): the cap as a share of the problem budget (solve gives 0.05)
 - consent ({ allowed, via }, absent: no): may the statement go to third parties; via bench | asked | flag

@@ -647,6 +647,12 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
   `stop_session`, ends that session, and a hole session that ends so has the verdict `too_hard`. A hole session also reports `oscillation` (plan change IS4,
   [A session that oscillates](#a-session-that-oscillates-plan-change-is4)), once for each session: its `stop_session` ends it, and the next session on the hole
   starts from the best checked state with a different card.
+- **From the intake (IS9).** With `intake.fidelity`, the formal statement's fidelity is read before any paid session ([literature.md](literature.md#statement-fidelity-is9)):
+  a back-translation of the Lean statement judged against its source text (`fidelity.back`, then `fidelity.review`), and the small-instance probe
+  (`vacuity`, `plausible`, the test lemmas, and the cheap-tactics triviality check) read as the same signal. A mismatch is a `fidelity` impasse,
+  journaled on the problem's claim with the evidence (the verdict and the reading, or the probe's line). Its action is `ask`: a run with a person
+  stops the turn with the breakpoint `fidelity`, and an automatic run logs it, the report and the digest listing it, and goes on. It never stops a
+  signed statement on its own and changes no status.
 - **Where it shows.** `harness report` has a paragraph "Impasses" and the campaign digest a section of the same name ([campaign.md](campaign.md#the-digest)): the problem, the kind, the action, the first line of evidence.
 - **Trust.** An impasse is a scheduling decision, never a status: no action changes a claim; a status changes only through `validate`, and only the certifier's kernel replay makes `proved` or `refuted` ([trust.md](trust.md)).
 

@@ -1,5 +1,5 @@
 import type { EventDataMap, HarnessEvent, Journal, LeanChecker } from "@seshat/core";
-import { testLemmas, type TestLemmas } from "@seshat/induction";
+import { cheapTactics, testLemmas, type TestLemmas } from "@seshat/induction";
 import {
   DEFAULT_INTAKE_USD,
   HYGIENE_KIND,
@@ -14,6 +14,8 @@ import {
   shown,
   vacuityTest,
 } from "@seshat/lit";
+import { reportImpasse } from "./budget-gate.ts";
+import { type FidelityReview, reviewFidelity } from "./fidelity.ts";
 
 /**
  * The intake step of a run (Task 36, documentation/literature.md): before any paid session of a problem, the literature (`lit.search`, a
@@ -25,6 +27,12 @@ export interface IntakeConfig {
   literature?: boolean;
   /** Test the statement itself: the vacuity test, `plausible`, and the test lemmas, each an evidence node. */
   hygiene?: boolean;
+  /**
+   * Whether the formal statement says what its source text says (plan change IS9): a back-translation judged against the source, and the small-instance
+   * probe (`plausible`, the test lemmas) read as a fidelity signal. Absent or false: off, and the step is what it was. A mismatch is a `fidelity`
+   * impasse, `ask` under consortium and a warning otherwise; it never stops a signed statement on its own.
+   */
+  fidelity?: boolean;
   /** The most the judge call may cost per problem, in dollars. Default $0.05. */
   capUsd?: number;
   /**
@@ -68,10 +76,15 @@ export function intakeCapUsd(config: IntakeConfig, allowanceUsd?: number): numbe
 
 export interface IntakeStep {
   /** What ended the turn, in a run with a person; absent when nothing stops. */
-  breakpoint?: { reason: "literature" | "vacuous"; detail: string };
+  breakpoint?: { reason: "literature" | "vacuous" | "impasse"; detail: string; kind?: string };
   /** The step's literature result, for the log. */
   literature?: IntakeResult;
   hygiene: HygieneData[];
+  /**
+   * What the fidelity review found (IS9): the back-translation and the judge's verdict when they answered, and the evidence lines of every signal
+   * that flagged the statement. Present only when the review ran or the probe flagged something.
+   */
+  fidelity?: { evidence: string[]; review?: FidelityReview };
 }
 
 export interface IntakeStepOptions {
@@ -130,6 +143,21 @@ export function recordConsent(o: { journal: Journal; config: IntakeConfig | unde
 }
 
 /**
+ * What the small-instance probe saw that bears on fidelity (IS9): a vacuous statement (true for lack of any object), `plausible`'s
+ * counterexample (false), or a first case the test lemmas refuted. A `passed` or `no_counterexample` settles nothing and is no evidence here.
+ */
+export function fidelitySignals(hygiene: readonly HygieneData[]): string[] {
+  const evidence: string[] = [];
+  const vacuous = hygiene.find((h) => h.check === "vacuity" && h.result === "vacuous");
+  if (vacuous !== undefined) evidence.push(`the statement is vacuous: ${vacuous.detail ?? "Lean proved that no values satisfy its hypotheses"}`);
+  const counterexample = hygiene.find((h) => h.check === "plausible" && h.result === "counterexample");
+  if (counterexample !== undefined) evidence.push(`plausible found a counterexample: ${counterexample.detail ?? "Lean's samples refute it"}`);
+  const refuted = hygiene.find((h) => h.check === "test_lemmas" && h.result === "failed");
+  if (refuted !== undefined) evidence.push(`the first cases refute the statement: ${refuted.detail ?? "a small case is false"}`);
+  return evidence;
+}
+
+/**
  * The step for one problem. Records `intake.consented` when the literature is asked or `--private` is on, the `hygiene` and `literature`
  * nodes, and `intake.finished`; returns the breakpoint a run with a person should stop at. A failure of a check is a note, never a
  * failure of the problem: only an interruption goes up.
@@ -142,7 +170,9 @@ export async function intakeStep(o: IntakeStepOptions): Promise<IntakeStep> {
   if (o.consentRecorded !== true) recordConsent({ journal: o.journal, config: o.config, private: o.private, leanSearch: o.leanSearch === true, events: o.events ?? [], problemId: o.problemId, ...(o.user !== undefined ? { user: o.user } : {}) });
   const allowed = o.private ? false : wantsLiterature && config.consent?.allowed === true;
 
-  if (config.hygiene === true && o.checker !== undefined) {
+  // The small-instance probe (IS9) is the hygiene checks read as a fidelity signal: `plausible`, the test lemmas' `decide`, and vacuity. Asking
+  // for fidelity runs them even when hygiene is not asked for, and their nodes are the evidence either way.
+  if ((config.hygiene === true || config.fidelity === true) && o.checker !== undefined) {
     const options = { ...(o.signal !== undefined ? { signal: o.signal } : {}) };
     const record = (data: HygieneData): void => {
       out.hygiene.push(data);
@@ -162,6 +192,48 @@ export async function intakeStep(o: IntakeStepOptions): Promise<IntakeStep> {
         if (o.signal?.aborted) throw error;
         log(`intake: a check of the statement could not be run: ${error instanceof Error ? error.message : String(error)}`);
       }
+    }
+  }
+
+  // The fidelity review (IS9): the probe's verdicts, then the back-translation and the judge. A mismatch is a `fidelity` impasse, never a status:
+  // the policy's `ask` is the team's question under consortium and a warning, in the report and the digest, in an automatic run.
+  if (config.fidelity === true) {
+    const evidence = fidelitySignals(out.hygiene);
+    if (o.checker !== undefined) {
+      try {
+        const trivial = await cheapTactics(o.checker)(o.statement, o.header, o.signal);
+        if (trivial.trivial) evidence.push(`the statement is closed by ${trivial.by ?? "cheap automation"}: it is true trivially`);
+      } catch (error) {
+        if (o.signal?.aborted) throw error;
+        log(`intake: the triviality probe could not be run: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const source = [o.prose, o.doc].find((text) => text !== undefined && text.trim() !== "")?.trim();
+    let review: FidelityReview | undefined;
+    if (source === undefined) {
+      log("intake: fidelity has no source text to compare the statement with; the back-translation is skipped");
+    } else {
+      try {
+        review = await reviewFidelity({
+          llm: o.llm,
+          source,
+          statement: o.statement,
+          ...(o.name !== undefined ? { name: o.name } : {}),
+          ...(o.signal !== undefined ? { signal: o.signal } : {}),
+        });
+        if (review.verdict !== "faithful") {
+          evidence.push(`the back-translation ${review.verdict} the source${review.reason !== undefined ? `: ${review.reason}` : ""}`);
+          evidence.push(`the statement was read as: ${review.reading}`);
+        }
+      } catch (error) {
+        if (o.signal?.aborted) throw error;
+        log(`intake: the fidelity review could not be run: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (review !== undefined || evidence.length > 0) out.fidelity = { evidence, ...(review !== undefined ? { review } : {}) };
+    if (evidence.length > 0) {
+      reportImpasse(o.journal, { problemId: o.problemId, claimId: o.claimId, kind: "fidelity", evidence }, { log });
+      out.breakpoint ??= { reason: "impasse", kind: "fidelity", detail: `the formal statement may not say what the source says: ${evidence[0] as string}` };
     }
   }
 
@@ -192,8 +264,8 @@ export async function intakeStep(o: IntakeStepOptions): Promise<IntakeStep> {
       const best = literature.kept.find((k) => k.settled);
       out.breakpoint = { reason: "literature", detail: `the literature may have settled this: ${literature.settled} source(s) judged to ${best?.verdict ?? "settle"} it, such as "${shown(best?.title ?? "", 100)}" (${shown(best?.url ?? "", 160)})` };
     }
-  } else if (config.hygiene === true) {
-    // Hygiene alone is a step too: its record says it ran, and what it cost (nothing).
+  } else if (config.hygiene === true || config.fidelity === true) {
+    // Hygiene, or the fidelity probe alone, is a step too: its record says it ran, and what it cost (the review's calls are charged as they are made).
     recordIntake(o.journal, { problemId: o.problemId, claimId: o.claimId, capUsd }, { state: "done", queries: [], hits: 0, kept: [], dropped: [], settled: 0, usd: 0 });
   }
   const vacuous = out.hygiene.find((h) => h.check === "vacuity" && h.result === "vacuous");
