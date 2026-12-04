@@ -138,6 +138,11 @@ export interface WatchOptions {
   isAlive?: (pid: number) => boolean;
   signal?: AbortSignal;
   log?: (line: string) => void;
+  /**
+   * The failed restarts in a row, each having ended no turn, after which the watchdog gives up (default 5). A supervisor that dies on a code
+   * mismatch or a broken environment will die the same way again: restarting it forever is the loop this bound ends.
+   */
+  maxFailures?: number;
 }
 
 /**
@@ -152,11 +157,16 @@ export async function watchCampaign(o: WatchOptions): Promise<{ restarts: number
   const stale = o.staleMs ?? 15 * 60_000;
   const poll = o.pollMs ?? 60_000;
   const alive = o.isAlive ?? processAlive;
+  const maxFailures = o.maxFailures ?? 5;
   const aborted = (): boolean => o.signal?.aborted === true;
   let failures = 0;
   let restarts = 0;
   for (;;) {
     if (aborted() || campaignOver(o.dir)) return { restarts };
+    if (failures >= maxFailures) {
+      log(`watchdog: giving up after ${failures} failed restart(s) that ended no turn`);
+      return { restarts };
+    }
     const beating = readHeartbeat(o.dir);
     const lock = readJson<CampaignLock>(lockPath(o.dir));
     const fresh = beating !== undefined && clock() - Date.parse(beating.at) <= stale;

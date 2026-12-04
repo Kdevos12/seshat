@@ -135,6 +135,14 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   }
   const until = view.settings.until;
   if (until !== undefined && o.now >= Date.parse(until)) return { reason: "until", detail: `the wall-clock end ${until} has come` };
+  // A turn the gate stopped at its probe without spending repeats at the next cold restart: after two, the campaign is over (the spend-based
+  // guards below never see a turn that spends $0.00). A run with a person waits for the team instead: its impasse is a question, not a loop.
+  const usage = usageLimitStreak(events);
+  if (usage > MAX_USAGE_LIMIT_WAITS) return { reason: "ended", detail: `the provider's usage limit stopped the last ${usage} turns in a row: the campaign stops rather than wait forever` };
+  const dryTurns = dryImpasseTurns(events);
+  if (consortiumOf(events) === undefined && dryTurns >= 2) {
+    return { reason: "spiral", detail: `the last ${dryTurns} turns ended at the budget gate's impasse without spending: the problem cannot widen at this budget, and a cold restart would repeat the same probe` };
+  }
   const spiral = view.settings.spiralTurns ?? DEFAULT_SPIRAL_TURNS;
   const scores = scoresByTurn(events, p, view.frontierOptions);
   // LH6: two full cycles of the plateau modes spent without the frontier growing.
@@ -233,8 +241,11 @@ export function daySpendUsd(events: readonly HarnessEvent[], totalUsd: number, d
   return spent;
 }
 
+/** The consecutive usage-limit endings at the end of the journal's turns after which the campaign stops rather than wait forever. */
+export const MAX_USAGE_LIMIT_WAITS = 8;
+
 /** The consecutive usage-limit endings at the end of the journal's turns: how many times in a row the provider's limit stopped a turn. */
-function usageLimitStreak(events: readonly HarnessEvent[]): number {
+export function usageLimitStreak(events: readonly HarnessEvent[]): number {
   let streak = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as HarnessEvent;
@@ -244,6 +255,22 @@ function usageLimitStreak(events: readonly HarnessEvent[]): number {
     }
   }
   return streak;
+}
+
+/**
+ * The turns at the end of the journal that ended at the budget gate's impasse without spending anything. A cold restart of such a turn repeats the
+ * same probe, which skips again for the same reason: after two in a row the campaign stops, because the spend-based guards (IS6, LH6) never see a
+ * turn that spends $0.00.
+ */
+export function dryImpasseTurns(events: readonly HarnessEvent[]): number {
+  let dry = 0;
+  const records = turnRecords(events);
+  for (let i = records.length - 1; i >= 0; i--) {
+    const end = records[i]?.end;
+    if (end === undefined || end.breakpoint?.kind !== "impasse" || end.spent.turn.usd > 1e-9) break;
+    dry += 1;
+  }
+  return dry;
 }
 
 /** Runs the campaign until it ends. */
