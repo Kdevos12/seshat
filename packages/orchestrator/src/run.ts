@@ -37,6 +37,8 @@ import { type GateSettings, gateSettings, leanSketchFor, NO_PROGRESS, progressOf
 import { type Grant, markOf, NO_MARK, recordedRounds, Rotation } from "./rounds.ts";
 import { Breakpoints } from "./breakpoints.ts";
 import { BudgetGate, reportImpasse } from "./budget-gate.ts";
+import { MissingLibraryWatch } from "./missing-library.ts";
+import { recordGap } from "@seshat/library-builder";
 import { problemDecide } from "./decide.ts";
 import { lineLlm } from "./llm.ts";
 import { Ledger } from "./budget.ts";
@@ -1410,6 +1412,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     if (priorSpend !== undefined) ledger.seed(priorSpend);
     const domain = entry.ams.map((code) => `msc:${String(code).padStart(2, "0")}`);
     let attempts = 0;
+    /** Why the problem stopped spending on its provers at a `missing_library` impasse (IS7), when the policy said so. */
+    let missingLibraryStop: string | undefined;
     // The problem's file is read before its claim is made: its prefix is the header the statement is read under.
     let loaded: LoadedProblem | undefined;
     let loadFailure = "";
@@ -1994,6 +1998,9 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       const shownCards = idle || config.cards === undefined ? undefined : solveCards(registry, entry.statement, domain, config.cards);
       if (shownCards !== undefined) log(`${entry.fullName}: the first briefing carries the card ${shownCards.cards.map((c) => c.id).join(", ")}`);
       if (firstCases !== undefined) log(`${entry.fullName}: the first cases are computed (${firstCases.table.rows.length} rows${firstCases.hits.length > 0 ? `, ${firstCases.hits.length} OEIS match(es)` : ""})`);
+      // IS7: the same unknown identifier in three sessions, with no verified `lean.search` hit, is a `missing_library` impasse. The watch is this
+      // problem's; a hit from the run's search keeps a name out, and a search that could not answer counts as no hit.
+      const missingLibrary = new MissingLibraryWatch({ hit: (name) => leanSearch?.hit(name) });
       /**
        * Starts one prover. `begin` starts its task (a prover the probe paused has its task running already); `resumed` is what a
        * prover that was started before carries; `probe` makes it a probe: `sessions` sessions under a ledger of its own, then it pauses.
@@ -2052,8 +2059,48 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           transcript,
           tools: autoToolFiled !== undefined && pinnedAuto !== undefined ? [...pinned.tools, pinnedAuto] : pinned.tools,
           stamp: (modelId) => stampProvenance(provenance, { modelId }),
-          onAttemptEnd: (attempt) => {
+          onAttemptEnd: ({ report, ...attempt }) => {
             void router.attemptEnded({ ...attempt, taskId: task.taskId, claimId });
+            // IS7: the session's last check that Lean answered names an unknown identifier the search did not find, three sessions in a row.
+            // The gap is evidence; the policy table's `stop_problem` ends the problem's spending here, and the gap is what a library builder reads.
+            if (report !== undefined && missingLibraryStop === undefined) {
+              const messages = report.messages.filter((message) => message.severity === "error").map((message) => message.text);
+              for (const gap of missingLibrary.observe({ attemptId: attempt.attemptId, messages })) {
+                const action = reportImpasse(
+                  journal,
+                  {
+                    problemId: entry.id,
+                    claimId,
+                    kind: "missing_library",
+                    evidence: [`unknown identifier ${gap.concept} in ${gap.count} sessions`, `no lean.search hit for ${gap.concept}`],
+                  },
+                  { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) },
+                ).action;
+                // Under consortium the table's `ask` is the team's: the turn ends at an impasse breakpoint, the problem waits for the next turn, and
+                // nothing is aborted. Without a person, `stop_problem` ends the problem's spending as the plan says.
+                if (action === "ask") {
+                  turn?.strike({
+                    reason: "impasse",
+                    detail: `${entry.fullName}: the same missing name ${gap.concept} in ${gap.count} sessions, with no lean.search hit; the team is asked`,
+                    breakpoint: { kind: "missing_library", problemId: entry.id },
+                  });
+                  continue;
+                }
+                if (action !== "stop_problem") continue;
+                let recorded = false;
+                try {
+                  recordGap(memory ?? new MemoryStore({ journal, blobs }), gap);
+                  recorded = true;
+                } catch (error) {
+                  log(`${entry.fullName}: the missing name ${gap.concept} could not be recorded for the library builder: ${messageOf(error)}`);
+                }
+                missingLibraryStop =
+                  `the same missing name ${gap.concept} in ${gap.count} sessions, with no lean.search hit: the problem stops spending on provers` +
+                  (recorded ? ", and the gap is recorded for the library builder" : "");
+                controller.abort(ABORT_STOPPED);
+                break;
+              }
+            }
             breakpoints?.afterAttempt(entry.id);
           },
           // A prover that the turn interrupted has not ended: its task stays running, as a process that ended leaves it.
@@ -2247,6 +2294,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       if (o.signal?.aborted) return await end("aborted", "the run was stopped");
       if (ledger.exhausted) return await end("unsolved", runLedger.exhausted ? "the run's budget ran out" : "the problem's budget ran out");
       if (provers.length > 0 && provers.every((p) => p.stop === "errors")) return await end("error", proverErrors(journal, workbench.attemptIds));
+      // A `missing_library` impasse stopped the problem's spending (IS7): the reason is the impasse's, not the abort's.
+      if (missingLibraryStop !== undefined) return await end("unsolved", missingLibraryStop);
       // The provers that ended before the interruption ended for the reasons their tasks give.
       const before = endedBefore.length === 0 ? "" : `before the interruption, ${endedBefore.map((row) => row.reason ?? row.status).join("; ")}`;
       if (provers.length === 0 && again !== undefined) return await end("unsolved", before === "" ? "no prover was left to run" : before);

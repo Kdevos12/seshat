@@ -147,6 +147,24 @@ describe("the section pushed into a check's answer", () => {
     for (let k = 0; k < 6; k += 1) assert.equal(await session(reportOf({ unknown: ["foo"] })), undefined);
   });
 
+  it("remembers for IS7 whether a complete search found a declaration, and keeps a hit hidden from the session", async () => {
+    const lean = new NamesLean(SIG);
+    const { search } = table({ found: ["Nat.add_comm"], absent: [] });
+    const push = new LeanSearchPush({ search, checker: lean });
+    const session = push.forSession();
+    assert.match((await session(reportOf({ unknown: ["found"] }))) ?? "", /Nat\.add_comm/);
+    assert.equal(push.hit("found"), true);
+    assert.equal(await session(reportOf({ unknown: ["found"] })), undefined, "the name is in view: no new section");
+    assert.equal(push.hit("found"), true, "hidden from this session, still a hit for the run");
+    assert.equal(await session(reportOf({ unknown: ["absent"] })), undefined);
+    assert.equal(push.hit("absent"), false, "a complete search that answered no name is a proved absence");
+    assert.equal(push.hit("never_asked"), undefined);
+    // An incomplete answer (a backend left out) is not a proved absence: IS7 must not stop on it.
+    const partial = new LeanSearchPush({ search: table({ partial: ["Nat.add_zero"] }, false).search, checker: lean });
+    await partial.section(reportOf({ unknown: ["partial"] }));
+    assert.equal(partial.hit("partial"), undefined);
+  });
+
   it("does not keep a partial or failed search: the next check asks again", async () => {
     let calls = 0;
     const answers: Array<{ names: string[]; complete: boolean } | undefined> = [undefined, { names: ["Nat.add_comm"], complete: false }, { names: ["Nat.add_comm"], complete: true }, { names: ["Nat.add_zero"], complete: true }];

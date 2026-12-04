@@ -155,8 +155,11 @@ export interface ProverOptions {
   gate?: { minSessions: number; session(who: { prover: string; session: number }): Promise<{ action: string }> };
   /** Called when the loop has ended, before the lines' `afterProver`: the orchestrator ends the prover's task here. */
   onEnd?: (result: ProverResult) => void;
-  /** Called after each attempt's `attempt.finished`: the orchestrator takes the routing decisions about the task here. */
-  onAttemptEnd?: (attempt: { attemptId: string; outcome: AttemptOutcome; failureClass?: FailureClass }) => void;
+  /**
+   * Called after each attempt's `attempt.finished`: the orchestrator takes the routing decisions about the task here, and reads the last check
+   * Lean answered (IS7's unknown identifiers, `report`) before the next session starts.
+   */
+  onAttemptEnd?: (attempt: { attemptId: string; outcome: AttemptOutcome; failureClass?: FailureClass; report?: ValidationReport }) => void;
   /**
    * The provenance stamp of a record this prover writes, for the model of the session: the attempt
    * and the lesson carry it (documentation/memory.md, "Provenance and epochs"). Absent: no stamp.
@@ -593,7 +596,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         actor,
       );
     }
-    o.onAttemptEnd?.({ attemptId, outcome, ...(failure !== undefined ? { failureClass: failure } : {}) });
+    o.onAttemptEnd?.({ attemptId, outcome, ...(failure !== undefined ? { failureClass: failure } : {}), ...(result.report !== undefined ? { report: result.report } : {}) });
     o.transcript?.(attemptId, result.messages);
 
     if (result.stop === "turn") return done("turn");

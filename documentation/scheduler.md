@@ -647,6 +647,13 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
   `stop_session`, ends that session, and a hole session that ends so has the verdict `too_hard`. A hole session also reports `oscillation` (plan change IS4,
   [A session that oscillates](#a-session-that-oscillates-plan-change-is4)), once for each session: its `stop_session` ends it, and the next session on the hole
   starts from the best checked state with a different card.
+- **From a check's errors (IS7).** A prover's session reads the unknown identifiers of the last check Lean answered (`missing-library.ts`,
+  `MissingLibraryWatch`): the same name in three distinct sessions, with no verified `lean.search` hit for it, is a `missing_library` impasse. The
+  policy's `stop_problem` stops the problem's spending on its provers and records the library builder's `library_gap` node (the builder's own
+  unknown-identifier trigger, three distinct attempts), so a configured builder can fill it between runs; without a memory it stops with the reason.
+  Under consortium the table's `ask` leaves the decision to the team and the provers go on. A hit keeps the name out; a search that could not answer
+  is no hit, and its cost is a builder job not started, never a wrong status. The watch reads the outer provers' sessions; a name seen only in hole
+  sessions is not counted yet (cost: a missed stop, never a wrong one).
 - **Where it shows.** `harness report` has a paragraph "Impasses" and the campaign digest a section of the same name ([campaign.md](campaign.md#the-digest)): the problem, the kind, the action, the first line of evidence.
 - **Trust.** An impasse is a scheduling decision, never a status: no action changes a claim; a status changes only through `validate`, and only the certifier's kernel replay makes `proved` or `refuted` ([trust.md](trust.md)).
 

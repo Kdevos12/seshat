@@ -294,8 +294,12 @@ its own that `harness library review|deprecate` change and `harness run` reads a
 
 `recordGap` journals it. With `none` that is all. A gap becomes a build only when a person or a spec writer supplies a spec for it
 (`processGaps` asks `specFor(gap)`), and only **between runs**: `processGaps` and `adoptBuild` refuse while a run is going, since a run is pinned
-to one environment hash from start to end ([lean-env.md](lean-env.md)). Nothing here is wired into a run's hooks yet: the trackers are fed by the
-caller ([Not done](#not-done)).
+to one environment hash from start to end ([lean-env.md](lean-env.md)).
+
+A run feeds the **unknown-identifier** trigger itself (plan change IS7, [scheduler.md](scheduler.md#impasses)): `MissingLibraryWatch` counts the same
+name in three distinct prover sessions with no verified `lean.search` hit, reports a `missing_library` impasse whose `stop_problem` stops the problem's
+spending, and records the gap, which is the builder's job between runs. The other three triggers (`observeRequest`, `observeSubgoal`,
+`observePackage`) are still fed by the caller ([Not done](#not-done)).
 
 ## From a passing build to a new environment version
 
@@ -363,7 +367,7 @@ Whole-domain libraries are out of budget; targeted fills and ports are not.
 ## Not done
 
 - The job `compute` (plan change EA4) is not built: no job, no command.
-- The trackers are not called from a run's hooks, and nothing turns a gap into a spec: a person writes the spec file.
+- A run feeds the unknown-identifier trigger (IS7, above); `observeRequest`, `observeSubgoal` and `observePackage` are not called from a run's hooks. Nothing turns a gap into a spec: a person writes the spec file.
 - Nothing calls the faithfulness review. A person reviews, through the root store; there is no `harness` command for it yet.
 - A `port` is certified theorem by theorem up to 100 theorems and refused above; a large package needs another gate (a sampled one, or Lean's own checker over the whole module).
 - Bench problems whose statements mention a definition's last component would be refused as claims when that definition is unreviewed.
