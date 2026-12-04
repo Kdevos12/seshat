@@ -651,9 +651,15 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
   `MissingLibraryWatch`): the same name in three distinct sessions, with no verified `lean.search` hit for it, is a `missing_library` impasse. The
   policy's `stop_problem` stops the problem's spending on its provers and records the library builder's `library_gap` node (the builder's own
   unknown-identifier trigger, three distinct attempts), so a configured builder can fill it between runs; without a memory it stops with the reason.
-  Under consortium the table's `ask` leaves the decision to the team and the provers go on. A hit keeps the name out; a search that could not answer
-  is no hit, and its cost is a builder job not started, never a wrong status. The watch reads the outer provers' sessions; a name seen only in hole
-  sessions is not counted yet (cost: a missed stop, never a wrong one).
+  Under consortium the table's `ask` ends the turn at a `missing_library` breakpoint: the problem waits for the team and nothing is ended. A hit keeps
+  the name out; a search that could not answer is no hit, and its cost is a builder job not started, never a wrong status. The watch reads the outer
+  provers' sessions; a name seen only in hole sessions is not counted yet (cost: a missed stop, never a wrong one).
+- **From the intake (IS9).** With `intake.fidelity`, the formal statement's fidelity is read before any paid session ([literature.md](literature.md#statement-fidelity-is9)):
+  a back-translation of the Lean statement judged against its source text (`fidelity.back`, then `fidelity.review`), and the small-instance probe
+  (`vacuity`, `plausible`, the test lemmas, and the cheap-tactics triviality check) read as the same signal. A mismatch is a `fidelity` impasse,
+  journaled on the problem's claim with the evidence (the verdict and the reading, or the probe's line). Its action is `ask`: a run with a person
+  stops the turn with the breakpoint `fidelity`, and an automatic run logs it, the report and the digest listing it, and goes on. It never stops a
+  signed statement on its own and changes no status.
 - **Where it shows.** `harness report` has a paragraph "Impasses" and the campaign digest a section of the same name ([campaign.md](campaign.md#the-digest)): the problem, the kind, the action, the first line of evidence.
 - **Trust.** An impasse is a scheduling decision, never a status: no action changes a claim; a status changes only through `validate`, and only the certifier's kernel replay makes `proved` or `refuted` ([trust.md](trust.md)).
 
