@@ -297,8 +297,9 @@ its own that `harness library review|deprecate` change and `harness run` reads a
 to one environment hash from start to end ([lean-env.md](lean-env.md)).
 
 A run feeds the **unknown-identifier** trigger itself (plan change IS7, [scheduler.md](scheduler.md#impasses)): `MissingLibraryWatch` counts the same
-name in three distinct prover sessions with no verified `lean.search` hit, reports a `missing_library` impasse whose `stop_problem` stops the problem's
-spending, and records the gap, which is the builder's job between runs. The other three triggers (`observeRequest`, `observeSubgoal`,
+name in three distinct prover sessions when a complete `lean.search` proved the environment has none (a run without the search, or one whose search
+could not answer, does not stop), reports a `missing_library` impasse whose `stop_problem` stops the problem's spending, and records the gap, which is
+the builder's job between runs. The other three triggers (`observeRequest`, `observeSubgoal`,
 `observePackage`) are still fed by the caller ([Not done](#not-done)).
 
 ## From a passing build to a new environment version

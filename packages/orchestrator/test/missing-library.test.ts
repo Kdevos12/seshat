@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import type { LeanChecker } from "@seshat/core";
+import { type Fetch, leanSearchFactory } from "@seshat/lean-search";
+import { type HostProfile, leanCheckImplementation, loadCatalog, Registry } from "@seshat/registry";
+import { REPO_ROOT, type RunOptions } from "../src/index.ts";
 import { MissingLibraryWatch } from "../src/missing-library.ts";
 import { check, DemoLean, demoRun, ofType, proofOf, say } from "./m0-helpers.ts";
 import { consortium, ended } from "./turns-helpers.ts";
@@ -12,9 +17,33 @@ import { consortium, ended } from "./turns-helpers.ts";
 
 const unknown = (name: string) => `unknown identifier '${name}'`;
 
+const catalog = loadCatalog(join(REPO_ROOT, "capabilities"));
+
+/** A host that offers both Lean and lean.search, whose search answers every query with no declaration: the library has nothing for a name. */
+function searchRegistry(): (lean: LeanChecker) => RunOptions["registry"] {
+  const fetchFake: Fetch = async () => new Response("[]", { status: 200 });
+  return (lean) => {
+    const host: HostProfile = {
+      host: "test",
+      capabilities: {
+        "lean.check": { use: ["kimina"] },
+        "lean.search": { use: ["search"], settings: { search: { allowedHosts: ["search.example"], remoteUrl: "https://search.example/api" } } },
+      },
+    };
+    return (journal, blobs) =>
+      new Registry({
+        catalog,
+        host,
+        factories: { kimina: () => leanCheckImplementation(lean), "lean-search": leanSearchFactory({ fetch: fetchFake }) },
+        journal,
+        blobs,
+      });
+  };
+}
+
 describe("the missing-library watch (IS7)", () => {
   it("counts distinct sessions, raises at the third, and only once", () => {
-    const watch = new MissingLibraryWatch();
+    const watch = new MissingLibraryWatch({ hit: () => false });
     assert.deepEqual(watch.observe({ attemptId: "a1", messages: [unknown("bad")] }), []);
     assert.deepEqual(watch.observe({ attemptId: "a1", messages: [unknown("bad")] }), [], "the same session twice counts once");
     assert.deepEqual(watch.observe({ attemptId: "a2", messages: [unknown("bad")] }), []);
@@ -24,33 +53,37 @@ describe("the missing-library watch (IS7)", () => {
     assert.deepEqual(watch.observe({ attemptId: "a4", messages: [unknown("bad")] }), [], "raised once per concept");
   });
 
-  it("counts each name apart, and ignores a message whose name the search found", () => {
-    const watch = new MissingLibraryWatch();
+  it("counts each name apart, and only a search that proved the absence", () => {
+    const watch = new MissingLibraryWatch({ hit: () => false });
     watch.observe({ attemptId: "a1", messages: [unknown("one"), unknown("two")] });
     watch.observe({ attemptId: "a2", messages: [unknown("one"), unknown("two")] });
     assert.deepEqual(watch.observe({ attemptId: "a3", messages: [unknown("one")] }).map((g) => g.concept), ["one"], "two is only at two");
     // A verified hit keeps a name out of the count, at every session.
     const found = new MissingLibraryWatch({ hit: (name) => name === "known" });
     for (const id of ["b1", "b2", "b3"]) assert.deepEqual(found.observe({ attemptId: id, messages: [unknown("known")] }), []);
-    // A search that answered "none" (false) is no hit, and a search that could not answer (undefined) is no hit either.
-    for (const answer of [false, undefined] as const) {
-      const missing = new MissingLibraryWatch({ hit: () => answer });
-      for (const id of ["c1", "c2"]) assert.deepEqual(missing.observe({ attemptId: id, messages: [unknown("x")] }), []);
-      assert.equal(missing.observe({ attemptId: "c3", messages: [unknown("x")] }).length, 1, String(answer));
-    }
+    // A search that answered "none" (false) counts; one that could not answer (undefined), or no search at all, does not.
+    const missing = new MissingLibraryWatch({ hit: () => false });
+    for (const id of ["c1", "c2"]) assert.deepEqual(missing.observe({ attemptId: id, messages: [unknown("x")] }), []);
+    assert.equal(missing.observe({ attemptId: "c3", messages: [unknown("x")] }).length, 1);
+    const unknownAnswer = new MissingLibraryWatch({ hit: () => undefined });
+    for (const id of ["d1", "d2", "d3"]) assert.deepEqual(unknownAnswer.observe({ attemptId: id, messages: [unknown("x")] }), [], "no search answer is no stop");
+    const noSearch = new MissingLibraryWatch();
+    for (const id of ["e1", "e2", "e3"]) assert.deepEqual(noSearch.observe({ attemptId: id, messages: [unknown("x")] }), [], "without lean.search, a guess is not enough");
   });
 
-  it("leaves errors that name nothing out, and counts a message with one found and one missing name out as a whole", () => {
+  it("leaves errors that name nothing out, and drops a message with one found and one missing name as a whole", () => {
     const watch = new MissingLibraryWatch({ hit: (name) => name === "known" });
-    for (const id of ["d1", "d2", "d3"]) assert.deepEqual(watch.observe({ attemptId: id, messages: ["unsolved goals\n⊢ False"] }), []);
-    for (const id of ["e1", "e2", "e3"]) assert.deepEqual(watch.observe({ attemptId: id, messages: [`${unknown("known")}\n${unknown("gone")}`] }), [], "the found name takes the line out; cost: a missed count, never a wrong stop");
+    for (const id of ["f1", "f2", "f3"]) assert.deepEqual(watch.observe({ attemptId: id, messages: ["unsolved goals\n⊢ False"] }), []);
+    for (const id of ["g1", "g2", "g3"]) assert.deepEqual(watch.observe({ attemptId: id, messages: [`${unknown("known")}\n${unknown("gone")}`] }), [], "the found name takes the line out; cost: a missed count, never a wrong stop");
+    for (const id of ["h1", "h2"]) assert.deepEqual(watch.observe({ attemptId: id, messages: [unknown("gone")] }), []);
+    assert.equal(watch.observe({ attemptId: "h3", messages: [unknown("gone")] }).length, 1, "on its own, the missing name counts");
   });
 });
 
 describe("a missing library in a run (IS7)", () => {
   it("stops the problem at the third session with the same unknown name, journals the impasse and the gap, and changes no status", { timeout: 60000 }, async () => {
     const responses = [check("bad"), say("Done."), check("bad"), say("Done."), check("bad"), say("Done."), check("bad"), say("Done.")];
-    const { events, faux } = await demoRun({ config: { sessions: 4 }, responses });
+    const { events, faux } = await demoRun({ config: { sessions: 4, leanSearch: true }, registry: searchRegistry(), responses });
     assert.equal(faux.getPendingResponseCount(), 2, "the fourth session's check and its notes were never asked for");
     assert.equal(ofType(events, "attempt.finished").length, 3, "the third session ended the problem; no fourth session ran");
     const impasses = ofType(events, "impasse.detected");
@@ -71,7 +104,7 @@ describe("a missing library in a run (IS7)", () => {
 
   it("asks the team under consortium: the turn stops at an impasse breakpoint and the problem waits", { timeout: 60000 }, async () => {
     const responses = [check("bad"), say("Done."), check("bad"), say("Done."), check("bad"), say("Done.")];
-    const { events } = await demoRun({ config: { sessions: 4, consortium: consortium() }, responses });
+    const { events } = await demoRun({ config: { sessions: 4, leanSearch: true, consortium: consortium() }, registry: searchRegistry(), responses });
     const turn = ended(events);
     assert.equal(turn.data.reason, "impasse");
     assert.equal(turn.data.breakpoint?.kind, "missing_library");
@@ -88,7 +121,7 @@ describe("a missing library in a run (IS7)", () => {
       return name === undefined ? {} : { messages: [{ severity: "error" as const, pos: { line: 1, column: 0 }, text: `unknown identifier '${name}'` }] };
     });
     const responses = [check("bad_one"), say("Done."), check("bad_two"), say("Done."), check("bad_three"), say("Done.")];
-    const { events } = await demoRun({ config: { sessions: 3 }, responses, lean: named });
+    const { events } = await demoRun({ config: { sessions: 3, leanSearch: true }, registry: searchRegistry(), responses, lean: named });
     assert.equal(ofType(events, "impasse.detected").length, 0);
     assert.equal(ofType(events, "problem.finished")[0]?.data.outcome, "unsolved", "the sessions ran out as before, with no missing-library stop");
   });

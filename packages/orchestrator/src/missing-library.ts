@@ -11,8 +11,8 @@ export interface MissingLibraryOptions {
   sessions?: number;
   /**
    * Whether the run's `lean.search` found a declaration for the name (`true`), proved the environment has none (`false`), or could not say
-   * (`undefined`: no search, no answer, a backend left out). A hit, and only a hit, keeps the name out of the count; a search that could not
-   * answer is no hit. Absent: no search, so every unknown name counts.
+   * (`undefined`: no search, no answer, a backend left out). Only a proved absence counts: a name the search found is out, and a run with no
+   * search (or one that could not answer) does not stop on a guess. Absent: no search, so no name counts.
    */
   hit?: (name: string) => boolean | undefined;
 }
@@ -39,7 +39,8 @@ export class MissingLibraryWatch {
    * unknown names the search found is left out, and the rest go to the builder's tracker, which counts distinct sessions and raises once.
    */
   observe(input: { attemptId: string; messages: readonly string[] }): Gap[] {
-    const messages = input.messages.filter((text) => unknownIdentifiers([text]).every((name) => this.#hit?.(name) !== true));
+    if (this.#hit === undefined) return [];
+    const messages = input.messages.filter((text) => unknownIdentifiers([text]).every((name) => this.#hit?.(name) === false));
     return this.#tracker.observeFailure({ attemptId: input.attemptId, messages });
   }
 }

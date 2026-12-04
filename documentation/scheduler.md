@@ -651,9 +651,10 @@ Plan change IS0 (`plans/plan-change-impasse-signals.md`, Ruling 49). Seshat retr
   `MissingLibraryWatch`): the same name in three distinct sessions, with no verified `lean.search` hit for it, is a `missing_library` impasse. The
   policy's `stop_problem` stops the problem's spending on its provers and records the library builder's `library_gap` node (the builder's own
   unknown-identifier trigger, three distinct attempts), so a configured builder can fill it between runs; without a memory it stops with the reason.
-  Under consortium the table's `ask` ends the turn at a `missing_library` breakpoint: the problem waits for the team and nothing is ended. A hit keeps
-  the name out; a search that could not answer is no hit, and its cost is a builder job not started, never a wrong status. The watch reads the outer
-  provers' sessions; a name seen only in hole sessions is not counted yet (cost: a missed stop, never a wrong one).
+  Under consortium the table's `ask` ends the turn at a `missing_library` breakpoint: the problem waits for the team and nothing is ended. Only a
+  **complete** search that proved the environment has none counts: a name the search found is out, and a run without `lean.search`, or one whose search
+  could not answer, does not stop on a guess (cost: a missed builder job, never a wrong stop). The watch reads the outer provers' sessions; a name
+  seen only in hole sessions is not counted yet (cost: a missed stop, never a wrong one).
 - **From the intake (IS9).** With `intake.fidelity`, the formal statement's fidelity is read before any paid session ([literature.md](literature.md#statement-fidelity-is9)):
   a back-translation of the Lean statement judged against its source text (`fidelity.back`, then `fidelity.review`), and the small-instance probe
   (`vacuity`, `plausible`, the test lemmas, and the cheap-tactics triviality check) read as the same signal. A mismatch is a `fidelity` impasse,
