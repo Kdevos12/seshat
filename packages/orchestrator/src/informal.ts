@@ -386,11 +386,15 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
           if (o.compute === undefined) check = { result: "no_tool", reason: "the host offers no compute tool: the verifier alone decided", proof };
           else {
             const skippedCheck = await gated();
-            if (skippedCheck !== undefined) return end("gate", skippedCheck);
-            try {
-              check = await checkCounterexample({ llm: o.llm, statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof, compute: o.compute, signal: o.signal });
-            } catch (error) {
-              return failure(error) as InformalOutcome;
+            // The counterexample check is evidence the verifier alone can do without (as when the host has no compute tool): a gate that skips its call
+            // does not annul a disproof the verifier has already passed. The check is recorded as `no_tool`, with the gate's reason.
+            if (skippedCheck !== undefined) check = { result: "no_tool", reason: `the budget gate skipped the counterexample check: ${skippedCheck}`, proof };
+            else {
+              try {
+                check = await checkCounterexample({ llm: o.llm, statement: o.statement, ...(o.doc !== undefined ? { doc: o.doc } : {}), proof, compute: o.compute, signal: o.signal });
+              } catch (error) {
+                return failure(error) as InformalOutcome;
+              }
             }
           }
           checks.push(check);

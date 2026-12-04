@@ -167,6 +167,29 @@ describe("a disproof's counterexample, computed before its acceptance (IS2)", ()
     assert.equal(none.requests.length, 2, "no counterexample call");
   });
 
+  it("falls back to the verifier alone when the budget gate skips the counterexample check", async () => {
+    const { llm, requests } = scripted([DISPROOF, json("correct")]);
+    const tool = compute("{}");
+    let asked = 0;
+    const outcome = await runInformalLoop({
+      ...base,
+      llm,
+      settings: { passes: 1, rounds: 1 },
+      compute: tool,
+      ask: async () => ({ action: ++asked < 3 ? "launch" : "skip", reason: "the estimate is over the rule's share" }),
+    });
+    // The verifier passed the disproof; the optional computation was skipped by the gate, which is no reason to annul it.
+    assert.equal(asked, 3);
+    assert.equal(outcome.accepted, true);
+    assert.equal(outcome.stop, "accepted");
+    assert.equal(outcome.direction, "disproof");
+    assert.equal(requests.length, 2, "generate and verify; no counterexample call");
+    assert.equal(tool.programs.length, 0);
+    const [check] = outcome.checks ?? [];
+    assert.equal(check?.result, "no_tool");
+    assert.match(check?.reason ?? "", /budget gate skipped the counterexample check: the estimate is over the rule's share/);
+  });
+
   it("asks for a program for the capability that answers: Python may import, Sage may not", () => {
     const python = counterexamplePrompt({ statement: base.statement, proof: DISPROOF, tool: "compute.python" });
     assert.match(python, /a program for compute\.python: Python 3, which may import/);
