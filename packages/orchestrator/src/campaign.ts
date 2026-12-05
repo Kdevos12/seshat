@@ -241,8 +241,12 @@ export function daySpendUsd(events: readonly HarnessEvent[], totalUsd: number, d
   return spent;
 }
 
-/** The consecutive usage-limit endings at the end of the journal's turns after which the campaign stops rather than wait forever. */
-export const MAX_USAGE_LIMIT_WAITS = 8;
+/**
+ * The consecutive usage-limit endings at the end of the journal's turns after which the campaign stops rather than wait forever. The backoff is
+ * 1, 2, 4, ... up to 60 minutes, so 24 waits cover about 22 hours: a daily quota has reset by then, and an outage that outlasts a day is not a
+ * campaign the harness should wait on. The bound used to be 8 (about 4 hours), which cut a provider's five-hour window short.
+ */
+export const MAX_USAGE_LIMIT_WAITS = 24;
 
 /** The consecutive usage-limit endings at the end of the journal's turns: how many times in a row the provider's limit stopped a turn. */
 export function usageLimitStreak(events: readonly HarnessEvent[]): number {
@@ -267,7 +271,10 @@ export function dryImpasseTurns(events: readonly HarnessEvent[]): number {
   const records = turnRecords(events);
   for (let i = records.length - 1; i >= 0; i--) {
     const end = records[i]?.end;
-    if (end === undefined || end.breakpoint?.kind !== "impasse" || end.spent.turn.usd > 1e-9) break;
+    // A turn that ended at an impasse may journal the breakpoint or only its reason (an older run): both are the same loop. A breakpoint that is
+    // present but of another kind wins: the reason alone is not enough to call it the gate's impasse.
+    const impasse = end !== undefined && (end.breakpoint !== undefined ? end.breakpoint.kind === "impasse" : end.reason === "impasse");
+    if (!impasse || (end?.spent.turn.usd ?? 0) > 1e-9) break;
     dry += 1;
   }
   return dry;
@@ -426,6 +433,12 @@ export async function runCampaign(o: CampaignOptions): Promise<CampaignEnd> {
           thrown += 1;
           const again = readCampaign(o.dir);
           if (again === undefined) throw error;
+          // A usage limit thrown before a turn begins writes no `turn.ended`, so `usageLimitStreak` cannot see it: bound this retry too.
+          if (thrown > MAX_USAGE_LIMIT_WAITS) {
+            const done = stop(again, { reason: "ended", detail: `the provider's usage limit stopped ${thrown} attempts in a row before a turn began: the campaign stops rather than wait forever` });
+            again.close();
+            return done;
+          }
           const minutes = backoffMinutes(thrown);
           const at = clock();
           await wait(again, { reason: "usage_limit", from: at, until: at + minutes * 60_000, detail: `the model provider's usage limit was reached (${message.slice(0, 120)}); the next turn starts in ${minutes} minute(s)` });

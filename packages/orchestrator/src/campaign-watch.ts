@@ -182,10 +182,16 @@ export async function watchCampaign(o: WatchOptions): Promise<{ restarts: number
     }
     const before = turnsEnded(o.dir);
     restarts += 1;
-    const code = await o.run();
+    let code: number;
+    try {
+      code = await o.run();
+    } catch (error) {
+      log(`watchdog: the supervisor could not be started: ${error instanceof Error ? error.message : String(error)}`);
+      code = 1;
+    }
     if (campaignOver(o.dir)) return { restarts };
-    // A supervisor that exited cleanly without ending the campaign was stopped by a person: do not restart it behind their back.
-    if (code === 0 || code === 130) return { restarts };
+    // A supervisor that exited cleanly, or was stopped by a person (SIGINT 130, SIGTERM 143), is not restarted behind their back.
+    if (code === 0 || code === 130 || code === 143) return { restarts };
     failures = turnsEnded(o.dir) > before ? 1 : failures + 1;
   }
 }

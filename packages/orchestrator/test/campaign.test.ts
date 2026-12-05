@@ -119,6 +119,9 @@ describe("a campaign", () => {
     assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0.01, "impasse")]), 0, "a turn that spent is not dry");
     assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0, "other")]), 0, "another breakpoint is not the gate's impasse");
     assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0.01, "impasse"), started(3), ended(3, 0, "impasse")]), 1, "only the turns at the end count");
+    const reasonOnly = (turn: number): HarnessEvent =>
+      ({ type: "turn.ended", seq: turn * 10 + 1, data: { runId: "run_1", turn, reason: "impasse", detail: "the gate stopped it", spent: { turn: spent, run: spent }, minutes: 0, waiting: ["p"] } }) as unknown as HarnessEvent;
+    assert.equal(dryImpasseTurns([started(1), reasonOnly(1)]), 1, "a turn whose impasse is only its reason counts too");
   });
 
   it("counts the usage-limit turns at the end, and stops after MAX_USAGE_LIMIT_WAITS instead of waiting forever", () => {
@@ -127,7 +130,7 @@ describe("a campaign", () => {
       ({ type: "turn.ended", seq: turn, data: { runId: "run_1", turn, reason, detail: "", spent: { turn: spent, run: spent }, minutes: 0, waiting: [] } }) as unknown as HarnessEvent;
     assert.equal(usageLimitStreak([ended(1, "usd"), ended(2, "usage_limit"), ended(3, "usage_limit")]), 2);
     assert.equal(usageLimitStreak([ended(1, "usage_limit"), ended(2, "usd")]), 0, "a turn that ended for another reason starts the count again");
-    assert.equal(MAX_USAGE_LIMIT_WAITS, 8);
+    assert.equal(MAX_USAGE_LIMIT_WAITS, 24);
   });
 });
 
@@ -248,6 +251,14 @@ describe("the watchdog", () => {
     assert.equal(result.restarts, 3);
     assert.deepEqual(slept, [60_000, 120_000]);
     assert.equal(campaignOver(dir), true);
+  });
+
+  it("does not restart a supervisor a person stopped with SIGTERM", async () => {
+    const dir = join(tempDir("mh-watch-term-"), "run");
+    let starts = 0;
+    const result = await watchCampaign({ dir, run: async () => { starts += 1; return 143; } });
+    assert.equal(result.restarts, 1);
+    assert.equal(starts, 1, "SIGTERM is a person's stop, not a crash");
   });
 
   it("gives up after a run of failed restarts that ended no turn, instead of restarting forever", async () => {

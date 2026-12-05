@@ -199,12 +199,16 @@ detached does not. Neither runs the watchdog: `harness campaign --watch RUN_DIR`
 - **The watch.** `harness campaign --watch RUN_DIR` is a small loop that runs `--resume` as a child process and
   restarts it when it dies, or when its heartbeat is older than 15 minutes, after a backoff of 1, 2, 4, ... up to 60
   minutes that starts again whenever a restart ended a turn. It returns when the journal's last word is
-  `campaign.stopped`, or when the supervisor was stopped by a person (exit 0 or 130).
+  `campaign.stopped`, or when the supervisor was stopped by a person (exit 0, 130 or 143). A restart that ends
+  no turn counts as a failure: after `maxFailures` (default 5) in a row it gives up instead of restarting a
+  supervisor that dies on the same error forever, and a supervisor that throws while starting counts as one.
 - **A usage limit.** A session whose model request ends on a usage limit (a 429, "usage limit", "rate limit",
   "overloaded") ends the turn as `usage_limit` instead of failing, and does not count against the prover. The
   supervisor journals `campaign.waiting` (`usage_limit`) and waits 1, 2, 4, ... up to 60 minutes (one more
-  doubling for each such turn in a row) before the next turn. A refusal that a retry cannot cure (a balance, a key)
-  is not one: it stops the run as before.
+  doubling for each such turn in a row) before the next turn. After 24 such turns in a row (about 22 hours of
+  backoff, longer than a provider's daily window) the campaign stops as `ended` rather than wait forever; the
+  same bound covers a usage limit thrown before a turn begins, which writes no `turn.ended`. A refusal that a
+  retry cannot cure (a balance, a key) is not one: it stops the run as before.
 
 An example, not installed: a systemd user unit (`~/.config/systemd/user/seshat-campaign.service`),
 
