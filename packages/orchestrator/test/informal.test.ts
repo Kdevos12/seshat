@@ -395,6 +395,13 @@ describe("the informal loop, alone", () => {
     });
     assert.equal(queries.length, 5);
     assert.deepEqual(names, ["Nat.add_zero", "Nat.zero_add", "x"]);
+    // A description is not a name: a name search for a sentence finds nothing, and that miss is not a missing lemma.
+    const onlyNames: string[] = [];
+    await lookupFacts(["A complete graph is bipartite only for at most two vertices.", "Nat.add_zero"], async (query) => {
+      onlyNames.push(query);
+      return ["Nat.add_zero"];
+    });
+    assert.deepEqual(onlyNames, ["Nat.add_zero"]);
   });
 
   it("shows only an accepted proof, as a section that says Lean has not checked it", () => {
@@ -420,7 +427,7 @@ describe("an informal disproof, journaled (direction)", () => {
     assert.equal(data.accepted, true);
     assert.equal(data.direction, "disproof");
     assert.equal(data.verifierPrompt, "v3");
-    assert.equal(data.generatorPrompt, "v3");
+    assert.equal(data.generatorPrompt, "v4");
     const [problem] = ofType(events, "problem.registered");
     assert.equal(ofType(events, "claim.status_changed").filter((e) => e.data.claimId === problem?.data.claimId).length, 0);
   });

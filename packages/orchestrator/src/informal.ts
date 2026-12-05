@@ -4,6 +4,7 @@ import { JsonAnswerError, type Llm } from "@seshat/lines";
 import type { ComputeTool } from "@seshat/classical";
 import { impasseAction } from "@seshat/scheduler";
 import type { ImpasseReport } from "./budget-gate.ts";
+import { factNames } from "./triage.ts";
 import { type InformalDirection, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, type InformalProofData, quotedSketch, screenSketch } from "@seshat/memory";
 
 /**
@@ -72,8 +73,9 @@ export type Verdict = "correct" | "fixable" | "wrong";
 /**
  * The version of the generator's prompt (journaled in the node as `generatorPrompt`). v2: the answer says its direction, a proof or a disproof. v3
  * (IS2): a revision is written to stand alone, with no word of the earlier text or of the reader's findings, so that the verifier reads no history.
+ * v4: the `Mathlib facts` lines are fully qualified declaration names, not sentences, so that `lean.search` can judge them.
  */
-export const GENERATOR_PROMPT_VERSION = "v3";
+export const GENERATOR_PROMPT_VERSION = "v4";
 const GENERATOR_SYSTEM =
   "You are a careful mathematician. You write complete, rigorous proofs in natural language, or, when a statement is false, complete disproofs. You have no tools, and a reader will check every step.";
 /**
@@ -89,7 +91,7 @@ const VERIFIER_SYSTEM =
 const FORMAT =
   "Begin with a line `Direction: proof` if you prove the theorem, or `Direction: disproof` if you conclude that it is false. A disproof proves the negation of the statement: " +
   "give an explicit counterexample with every computation that checks it and why it meets each hypothesis, or a complete argument that the statement fails. " +
-  "Write the whole proof or disproof in natural language, every step justified. Then, on its own line, write `Mathlib facts:` followed by at most 5 lines, each `- ` and the name or a short description of a fact from Mathlib the argument relies on.";
+  "Write the whole proof or disproof in natural language, every step justified. Then, on its own line, write `Mathlib facts:` followed by at most 5 lines, each `- ` and a Mathlib declaration name the argument relies on, fully qualified (for example `Nat.add_comm` or `SimpleGraph.Connected`), never a sentence or a description; if you do not know a name, leave that fact out.";
 
 /** The text of the generation call: the statement, what the harness knows of it, a person's sketch as data, and a note on a failed approach. */
 export function generatePrompt(o: { statement: string; doc?: string; firstCases?: { title: string; text: string }; sketch?: { by: string; text: string }; failed?: string }): string {
@@ -565,10 +567,14 @@ export async function checkCounterexample(o: { llm: Llm; statement: string; doc?
 }
 
 
-/** Looks the facts up with `lean.search` (at most `MAX_FACTS` queries, no model call): the names found, in order, each once. */
+/**
+ * Looks the named facts up with `lean.search` (at most `MAX_FACTS` queries, no model call): the names found, in order, each once. A fact that is a
+ * short description, not a declaration name, is not queried: a name search for a sentence finds nothing, and that miss would be read as a missing
+ * Mathlib lemma (`factNames`).
+ */
 export async function lookupFacts(facts: readonly string[], search: (query: string) => Promise<string[] | undefined>): Promise<string[]> {
   const names: string[] = [];
-  for (const fact of facts.slice(0, MAX_FACTS)) {
+  for (const fact of factNames(facts).slice(0, MAX_FACTS)) {
     const found = (await search(fact)) ?? [];
     for (const name of found.slice(0, HITS_PER_FACT)) if (!names.includes(name)) names.push(name);
   }
