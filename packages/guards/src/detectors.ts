@@ -151,7 +151,7 @@ function lemma(name: string | undefined): string {
  * session. They are checked in this order: a proved statement that is not the target, an auxiliary
  * lemma that restates it, the same strategy over and over without Lean progress, a file that grows
  * without a closed subgoal. Lean progress is `improves` of `@seshat/memory`: deeper, or fewer
- * errors, or fewer holes than the best check of the session so far.
+ * errors, or fewer holes than the best check of the session so far; a check refused before Lean ran it is none.
  */
 export class SessionWatch {
   readonly #options: WatchOptions;
@@ -169,8 +169,10 @@ export class SessionWatch {
   }
 
   observe(o: Observation): Finding | undefined {
-    const progressed = improves(o.state, this.#best);
-    this.#best = betterOf(o.state, this.#best);
+    // A check refused before Lean ran it says nothing about the proof: it is never progress, and never the best state (plan change IS5).
+    const refused = o.failureClass === "refused";
+    const progressed = !refused && improves(o.state, this.#best);
+    if (!refused) this.#best = betterOf(o.state, this.#best);
     const count = this.#streak.observe(o.label, progressed);
     if (progressed || this.#baseline === undefined) this.#baseline = o.size;
     if (o.accepted) return undefined;
@@ -186,7 +188,8 @@ export class SessionWatch {
       });
     }
     if (count >= this.#options.repeats) {
-      const best = this.#best as LeanState;
+      // A session whose checks were all refused has no best state: the refused one stands for it.
+      const best = this.#best ?? o.state;
       return found("strategy_loop", `${count} checks in a row with the strategy ${o.label}, and Lean got no further`, {
         check: o.index,
         strategy: o.label,

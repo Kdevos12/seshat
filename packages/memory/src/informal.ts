@@ -32,7 +32,17 @@ export interface InformalProofData {
   hits: string[];
   /** The version of the verifier's prompt the loop ran under (absent in a node of an older run). */
   verifierPrompt?: string;
+  /** The version of the generator's prompt the loop ran under (absent in a node of an older run). */
+  generatorPrompt?: string;
+  /**
+   * `disproof` when the text argues that the statement is false (a counterexample, or a proof of the negation), and the verifier judged it as a proof of
+   * the negation. Absent: a proof, as in every node of an older run.
+   */
+  direction?: InformalDirection;
 }
+
+/** Which way an informal result goes: a proof of the statement, or a disproof (an argument for its negation). */
+export type InformalDirection = "proof" | "disproof";
 
 /** An informal proof as the nodes of a claim hold it, with its text read from the blobs. */
 export interface InformalProof extends InformalProofData {
@@ -62,6 +72,7 @@ export function informalProofOfNodes(nodes: ReadonlyArray<{ node_id?: string; no
       ...(typeof r.proofHash === "string" ? { proofHash: r.proofHash } : {}),
       facts: Array.isArray(r.facts) ? r.facts.map(String) : [],
       hits: Array.isArray(r.hits) ? r.hits.map(String) : [],
+      ...(r.direction === "disproof" ? { direction: "disproof" as const } : {}),
       text,
       ...(id !== undefined ? { nodeId: id } : {}),
     };
@@ -71,15 +82,20 @@ export function informalProofOfNodes(nodes: ReadonlyArray<{ node_id?: string; no
 
 /**
  * The section that shows an accepted informal proof to a prover or a planner: titled as what it is, the proof quoted line by line as data, the facts
- * it relies on and the names the search found. Undefined for a proof that was not accepted, which is shown to nobody, or an empty one.
+ * it relies on and the names the search found. Undefined for a proof that was not accepted, which is shown to nobody, or an empty one. A disproof is
+ * titled and introduced as one: an argument that the statement is false, which is a proof of its negation.
  */
 export function informalSection(proof: InformalProof | undefined): { title: string; text: string } | undefined {
   if (proof === undefined || !proof.accepted || proof.text.trim() === "") return undefined;
   const passes = proof.passes;
+  const disproof = proof.direction === "disproof";
   return {
-    title: `An informal proof, checked by ${passes} verifier pass${passes === 1 ? "" : "es"} and not by Lean`,
+    title: `An informal ${disproof ? "disproof" : "proof"}, checked by ${passes} verifier pass${passes === 1 ? "" : "es"} and not by Lean`,
     text:
-      "A model wrote this natural-language proof and another read it; it is a hint, not a proof. It may be wrong, and it says nothing about Lean. " +
+      (disproof
+        ? "A model concluded that the statement is false and wrote this natural-language argument for its negation (a counterexample, or a proof that it fails); another read it. "
+        : "A model wrote this natural-language proof and another read it; ") +
+      "it is a hint, not a proof. It may be wrong, and it says nothing about Lean. " +
       "Use it for ideas and the shape of an argument, and say in your notes if it turned out wrong.\n" +
       quotedSketch(proof.text) +
       (proof.facts.length > 0 ? `\nMathlib facts it relies on, as it names them: ${proof.facts.join("; ")}` : "") +

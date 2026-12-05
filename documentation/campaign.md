@@ -57,7 +57,7 @@ nothing waits on the answer. `harness hint` or `harness sign` tells the next tur
 `campaign/digest.md` is written by code, whole or not at all, after each turn and when the campaign ends. It
 holds: the state; the frontier (its score, its top entries, what is new); what changed in the last turn
 (why it ended, what it spent, how many sessions ended how, claim status changes Lean made, new frontier
-items, a change of mode); the open questions; and the spend (the run's, against its allowance; the day's,
+items, a change of mode); the impasses of the run and the action each was given ([scheduler.md](scheduler.md#impasses)), when there are any; the open questions; and the spend (the run's, against its allowance; the day's,
 against the cap). It also counts what CA24's model-free consolidation finds (open state cards, duplicate and
 unsupported lessons). No model writes it. It is bounded: each list shows at most eight lines and the page at
 most 7000 characters, so it does not grow with the campaign's age.
@@ -126,6 +126,13 @@ mode adds is a Lean statement or an evidence need, and only the certifier's kern
   which grew the frontier) ends the campaign `stopped` with the reason `spiral`. Turns, not modes passed over, are counted, so a statement for which few modes apply is
   not stopped early: its modes come round more often within the same ten turns. The older rule (`spiralTurns`, 8) stays for a campaign without modes: it does not count a turn that worked in a mode, which the rule above governs. A mode that grows the frontier starts the count again. The guard reads the journal alone, so a resumed supervisor finds it where it was.
   The second rule of plan change LH6, the same plan revision three times, has nothing to read: there is no plan without the research agent (Tasks 46 to 48). It does not apply.
+- **The proportional stop.** The two rules above count turns, which a small cap cannot afford: eight turns at $0.15 is most of a $1.50 allowance. So the campaign also
+  stops when the dollars spent since the frontier's score last grew (the same score the plateau modes and the spiral detector read, every turn counted, in a mode or not)
+  reach a share of the run's allowance: `campaign.plateauShare`, default 0.25, a number above 0 and at most 1. The stop is a `plateau` impasse: the supervisor reports it
+  through `reportImpasse` (journaled once as `impasse.detected`, with the evidence of the dry spend) and takes the action of the policy table
+  ([scheduler.md](scheduler.md#impasses)): `stop_problem`, or `ask` for a run with a consortium, where the campaign also stops as `spiral` and the digest says the team is asked. Whichever rule comes
+  first ends the campaign, so a large allowance keeps the older rules in practice (a quarter of $150 is never reached in ten turns). A run without an allowance has no
+  share to take. It changes no claim's status.
 - **The honest report.** A spiral writes "Out of reach at this budget; here is what is established" in the digest (above the frontier) and in `RESULT.md`
   (under the headline, with the turns and dollars spent), and the frontier follows in both. Nothing in the frontier is a proof of the target.
 - **No goal drifts into prose.** Every goal a mode adds is a Lean statement (a variant claim in signature form) or an evidence need (a counter-model search, a battery
@@ -192,12 +199,16 @@ detached does not. Neither runs the watchdog: `harness campaign --watch RUN_DIR`
 - **The watch.** `harness campaign --watch RUN_DIR` is a small loop that runs `--resume` as a child process and
   restarts it when it dies, or when its heartbeat is older than 15 minutes, after a backoff of 1, 2, 4, ... up to 60
   minutes that starts again whenever a restart ended a turn. It returns when the journal's last word is
-  `campaign.stopped`, or when the supervisor was stopped by a person (exit 0 or 130).
+  `campaign.stopped`, or when the supervisor was stopped by a person (exit 0, 130 or 143). A restart that ends
+  no turn counts as a failure: after `maxFailures` (default 5) in a row it gives up instead of restarting a
+  supervisor that dies on the same error forever, and a supervisor that throws while starting counts as one.
 - **A usage limit.** A session whose model request ends on a usage limit (a 429, "usage limit", "rate limit",
   "overloaded") ends the turn as `usage_limit` instead of failing, and does not count against the prover. The
   supervisor journals `campaign.waiting` (`usage_limit`) and waits 1, 2, 4, ... up to 60 minutes (one more
-  doubling for each such turn in a row) before the next turn. A refusal that a retry cannot cure (a balance, a key)
-  is not one: it stops the run as before.
+  doubling for each such turn in a row) before the next turn. After 24 such turns in a row (about 22 hours of
+  backoff, longer than a provider's daily window) the campaign stops as `ended` rather than wait forever; the
+  same bound covers a usage limit thrown before a turn begins, which writes no `turn.ended`. A refusal that a
+  retry cannot cure (a balance, a key) is not one: it stops the run as before.
 
 An example, not installed: a systemd user unit (`~/.config/systemd/user/seshat-campaign.service`),
 
@@ -231,7 +242,7 @@ The supervisor reads the end from the journal before each turn.
 | `settled` | a claim of the run is `proved` or `refuted` (only the certifier's kernel replay makes it so) and the run has closed | settled |
 | `allowance` | the run's budget is spent | stopped |
 | `until` | the wall-clock end `--until` has come | stopped |
-| `spiral` | `spiralTurns` (8) turns in a row spent money and the frontier's score did not grow, or two full cycles of the plateau modes did ([Guards](#guards)) | stopped |
+| `spiral` | `spiralTurns` (8) turns in a row spent money and the frontier's score did not grow, or two full cycles of the plateau modes did, or `plateauShare` (0.25) of the allowance went without growth ([Guards](#guards)) | stopped |
 | `ended` | the run finished some other way (an error, Lean unavailable, a provider refusal) | stopped |
 | `aborted` | the supervisor was stopped | stopped |
 

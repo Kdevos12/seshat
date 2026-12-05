@@ -32,6 +32,8 @@ export interface InformalLine {
   text?: string;
   /** The characters of the whole text, when it was cut. */
   textChars?: number;
+  /** `disproof` when the text argues that the statement is false; absent for a proof. */
+  direction?: "disproof";
 }
 
 /** The informal proofs of a run, one per problem that has one, with the text of an accepted one that no Lean proof replaces. `blob` reads a blob's text. */
@@ -64,6 +66,7 @@ export function informalLines(events: readonly HarnessEvent[], blob: (hash: stri
       models: data.models,
       verdicts: [...data.verdicts],
       certified: done,
+      ...(data.direction === "disproof" ? { direction: "disproof" as const } : {}),
       ...(whole !== undefined ? { text: whole.length > MAX_INFORMAL_SHOWN ? whole.slice(0, MAX_INFORMAL_SHOWN) : whole, ...(whole.length > MAX_INFORMAL_SHOWN ? { textChars: whole.length } : {}) } : {}),
     });
   }
@@ -88,7 +91,7 @@ export function renderInformal(lines: readonly InformalLine[], heading = "##"): 
     out.push("", `${heading} Not checked by Lean`, "");
     for (const l of shown) {
       out.push(
-        `### Informal proof of \`${l.target}\``,
+        `### Informal ${l.direction === "disproof" ? "disproof" : "proof"} of \`${l.target}\``,
         "",
         `Accepted after ${l.passes} verifier pass${l.passes === 1 ? "" : "es"} in a row (${l.required} asked, ${l.rounds} generate-or-revise call${l.rounds === 1 ? "" : "s"}). Written by ${l.models.planner}, read by ${l.models.verifier}. The claim's status is unchanged.`,
         "",
@@ -101,7 +104,7 @@ export function renderInformal(lines: readonly InformalLine[], heading = "##"): 
     }
   }
   for (const l of lines.filter((x) => x.accepted && x.certified)) {
-    out.push("", `An informal proof of \`${l.target}\` also exists (accepted after ${l.passes} verifier pass${l.passes === 1 ? "" : "es"}); it is not shown, because a Lean proof was certified.`);
+    out.push("", `An informal ${l.direction === "disproof" ? "disproof" : "proof"} of \`${l.target}\` also exists (accepted after ${l.passes} verifier pass${l.passes === 1 ? "" : "es"}); it is not shown, because a Lean proof was certified.`);
   }
   return out;
 }

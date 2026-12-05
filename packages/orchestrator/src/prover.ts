@@ -1,13 +1,14 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, CacheRetention, Model, Models } from "@earendil-works/pi-ai";
 import type { HostTactics } from "@seshat/classical";
-import { type AttemptCarry, type AttemptOutcome, type BlobStore, type Journal, type Json, newId, type Provenance, SITE_PROVER_SESSION, type Submission, type ValidationReport } from "@seshat/core";
+import { type AttemptCarry, type AttemptOutcome, type BlobStore, type ImpasseKind, type Journal, type Json, newId, type Provenance, SITE_PROVER_SESSION, type Submission, type ValidationReport } from "@seshat/core";
 import type { LeanSearchPush } from "@seshat/lean-search";
 import type { AttemptAnnotation } from "@seshat/lines";
 import { classifyFailure, type FailureClass, frontier as frontierOf, frontierCardLines, type FrontierOptions, MemoryStore, recordAcceptedLemmas, stateCard } from "@seshat/memory";
 import { type ConsultConfig, CONSULT_TOOL, consultTool } from "./consult.ts";
 import { pageForSession } from "./consolidation-show.ts";
 import { chargedTotals, type Ledger } from "./budget.ts";
+import { reportImpasse } from "./budget-gate.ts";
 import { failureClass, formatCheck } from "./feedback.ts";
 import type { OpenedSession, ProblemLines, SessionInfo } from "./line-runtime.ts";
 import type { PriceBook } from "./prices.ts";
@@ -31,6 +32,12 @@ export interface ProverOptions {
   /** `p1`, `p2`...: the prover's name in attempts and actors. */
   name: string;
   workbench: Workbench;
+  /**
+   * Once the run redirected the problem's work to the negation of its claim (a `false_target` impasse, plan changes IS0 and IS1,
+   * documentation/informal.md): the bench of the negation of the problem's file (`ClaimBenches.redirectBench`). The sessions work on it and
+   * their attempts are refutations (`role: "refute"`); `workbench` still counts the problem's attempts. Absent: the sessions work on `workbench`.
+   */
+  redirect?: Workbench;
   journal: Journal;
   /** Keeps what the prover carries from one session to the next. */
   blobs: BlobStore;
@@ -148,8 +155,11 @@ export interface ProverOptions {
   gate?: { minSessions: number; session(who: { prover: string; session: number }): Promise<{ action: string }> };
   /** Called when the loop has ended, before the lines' `afterProver`: the orchestrator ends the prover's task here. */
   onEnd?: (result: ProverResult) => void;
-  /** Called after each attempt's `attempt.finished`: the orchestrator takes the routing decisions about the task here. */
-  onAttemptEnd?: (attempt: { attemptId: string; outcome: AttemptOutcome; failureClass?: FailureClass }) => void;
+  /**
+   * Called after each attempt's `attempt.finished`: the orchestrator takes the routing decisions about the task here, and reads the last check
+   * Lean answered (IS7's unknown identifiers, `report`) before the next session starts.
+   */
+  onAttemptEnd?: (attempt: { attemptId: string; outcome: AttemptOutcome; failureClass?: FailureClass; report?: ValidationReport }) => void;
   /**
    * The provenance stamp of a record this prover writes, for the model of the session: the attempt
    * and the lesson carry it (documentation/memory.md, "Provenance and epochs"). Absent: no stamp.
@@ -217,7 +227,8 @@ export async function runProver(o: ProverOptions): Promise<ProverResult> {
 }
 
 async function proveLoop(o: ProverOptions, progress: { attempts: number }): Promise<ProverResult> {
-  const { workbench, journal } = o;
+  const { journal } = o;
+  const workbench = o.redirect ?? o.workbench;
   const actor = `prover:${o.name}`;
   const tools = o.tools ?? [];
   const strategies = o.lines?.strategies ?? [];
@@ -226,9 +237,11 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
   const frontierOptions: FrontierOptions | undefined = o.frontier === undefined ? undefined : o.frontier.weights !== undefined ? { weights: o.frontier.weights } : {};
   const pageStore = o.consolidation === undefined ? undefined : new MemoryStore({ journal, blobs: o.blobs, actor: "orchestrator" });
   const resumed = o.resume;
-  let regions: Submission = resumed?.carry?.regions ?? { aux: "", proof: workbench.sketch.originalProof };
-  let notes: string | undefined = resumed?.carry?.notes;
-  let lastCheck: string | undefined = resumed?.carry?.lastCheck;
+  // After a redirect, what a session on the claim's own file carried is no start for the negation's file: only a refutation's carry is taken up.
+  const carried = o.redirect === undefined || (o.taskId !== undefined && journal.projection.attemptsOfTask(o.taskId).findLast((a) => a.carry !== null)?.role === "refute") ? resumed?.carry : undefined;
+  let regions: Submission = carried?.regions ?? { aux: "", proof: workbench.sketch.originalProof };
+  let notes: string | undefined = carried?.notes;
+  let lastCheck: string | undefined = carried?.lastCheck;
   let failed = resumed?.failed ?? 0;
   let attempts = resumed?.attempts ?? 0;
   const done = (stop: ProverStop): ProverResult => ({ name: o.name, attempts, stop });
@@ -313,6 +326,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         prover: o.name,
         iteration: session,
         model: info.model,
+        ...(o.redirect !== undefined ? { role: "refute" as const } : {}),
         site: SITE_PROVER_SESSION,
         ...(o.taskId !== undefined ? { taskId: o.taskId } : {}),
         ...(info.strategy !== undefined ? { strategy: info.strategy } : {}),
@@ -325,7 +339,8 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
       },
       actor,
     );
-    workbench.noteAttempt(attemptId);
+    // The problem's attempts are counted on its own workbench, whichever file the session works on.
+    o.workbench.noteAttempt(attemptId);
     const started = performance.now();
     let result: SessionResult;
     try {
@@ -337,7 +352,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
       // A person's sketch (`harness solve --sketch`) is in the first briefing only: "A sketch from NAME", screened and as data.
       const sketch = session === 1 ? sketchBriefing(journal.projection, workbench.claimId) : [];
       // An informal proof that the verifier accepted (`RunConfig.informalFirst`), in the first briefing only, marked as not checked by Lean.
-      const informal = session === 1 ? informalBriefing(journal.projection, o.blobs, workbench.claimId) : [];
+      const informal = session === 1 ? informalBriefing(journal.projection, o.blobs, workbench.claimId, workbench.problemId) : [];
       const sections = [...(opened?.sections ?? []), ...(o.firstCases !== undefined && session === 1 ? [o.firstCases] : []), ...(o.cards !== undefined && session === 1 ? o.cards.sections : []), ...sketch, ...informal, ...(pageSection !== undefined ? [pageSection] : []), ...team];
       const veto = teamVeto(journal.projection, workbench.claimId);
       // The card is made now, from the journal as the session finds it: after the lines' `beforeSession` and the previous session's records.
@@ -422,6 +437,15 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         ...(o.maskOldChecks === true ? { maskOldChecks: true } : {}),
         ...(o.sorryBattery !== undefined ? { sorryBattery: sessionSorryBattery(journal, workbench, attemptId, o.sorryBattery) } : {}),
         ...(o.leanSearch !== undefined ? { appendToCheck: (o.leanSearch as LeanSearchPush).forSession() } : {}),
+        // Checks refused in a row (IS5) are an impasse of this session, journaled once with the attempt as its occurrence; the table's action is taken.
+        ...(workbench.problemId !== undefined
+          ? {
+              impasse: (report: { kind: ImpasseKind; evidence: readonly string[] }) => {
+                const occurrence = `attempt ${attemptId}`;
+                return reportImpasse(journal, { problemId: workbench.problemId as string, claimId: workbench.claimId, kind: report.kind, evidence: [...report.evidence, occurrence] }, { occurrence }).action;
+              },
+            }
+          : {}),
       });
     } catch (error) {
       // The harness failed in the session. What the session was charged before it failed is spent, and the
@@ -572,7 +596,7 @@ async function proveLoop(o: ProverOptions, progress: { attempts: number }): Prom
         actor,
       );
     }
-    o.onAttemptEnd?.({ attemptId, outcome, ...(failure !== undefined ? { failureClass: failure } : {}) });
+    o.onAttemptEnd?.({ attemptId, outcome, ...(failure !== undefined ? { failureClass: failure } : {}), ...(result.report !== undefined ? { report: result.report } : {}) });
     o.transcript?.(attemptId, result.messages);
 
     if (result.stop === "turn") return done("turn");

@@ -193,11 +193,23 @@ export class ClaimBenches {
   }
 
   /**
+   * The workbench of the negation of a problem's own claim, on the problem's file negated, for the outer provers once the run redirected the
+   * problem's work there (a `false_target` impasse, plan change IS0, documentation/informal.md). It is the bench a line's refutation of the claim
+   * through `validate` lands on, so the two share one candidate; its checks are the problem's, and the problem certifies its candidate
+   * (`certifyPending`): a certified one makes the claim `refuted`. Throws when the reference file does not check.
+   */
+  async redirectBench(problem: { problemId: string; claimId: string }, signal: AbortSignal): Promise<Workbench> {
+    const bench = await this.bench(problem.claimId, true, signal, problem.problemId);
+    this.owners.set(bench, problem.problemId);
+    return bench;
+  }
+
+  /**
    * The workbench of a claim or of its negation. A reference that Lean did not answer for (it could
    * not be reached, or the check was stopped) is tried again next time; one that does not compile
-   * is not.
+   * is not. `problemId`, for a bench made here, records its checks as that problem's.
    */
-  private async bench(claimId: string, negation: boolean, signal: AbortSignal): Promise<Workbench> {
+  private async bench(claimId: string, negation: boolean, signal: AbortSignal, problemId?: string): Promise<Workbench> {
     const key = `${claimId}${negation ? " negation" : ""}`;
     const known = this.benches.get(key);
     if (known instanceof Workbench) return known;
@@ -212,6 +224,7 @@ export class ClaimBenches {
         registry: this.o.registry,
         problem: { source: reference.source, sketch },
         claimId,
+        ...(problemId !== undefined ? { problemId } : {}),
         reference: type,
         blobs: this.o.blobs,
         negation,

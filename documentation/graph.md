@@ -258,6 +258,24 @@ decides one side from the other.
 
 The proof side is the provers' own work; the twin only adds the other side.
 
+The twin is also made outside the line, by the run, when the informal step accepts a **disproof** of the problem's claim
+([informal.md](informal.md#a-disproof-the-work-turns-to-the-negation)): the same `createTwin`, recorded the same way
+(`recordTwinWork`, a `twin_work` node of the problem), so that M2, when the run has it, takes that twin up in `beforeProvers`
+(it reads the problem's `twin_work` node in a fresh run as in a resumed one) instead of making a second one. `disproofTwin`
+(`twin.ts`) is the detector's rule: the twin of an accepted disproof whose edge Lean checked makes the run report a
+`false_target` impasse ([scheduler.md](scheduler.md#impasses)), and `redirectedTwin` reads that impasse's `redirect` for the
+claim M12's blueprints decompose. `twinWorkOf`, `informalDisproof` and the `TwinWork` shape are in `twin.ts` too.
+
+**An unchecked edge is checked again.** A twin whose `negation_of` check failed once (Lean could not be reached, say) would
+stay unchecked for good: it propagates nothing and redirects nothing. `recheckTwin` (`twin.ts`) checks the edge again with the
+same `checkEdge` wherever the twin is read again with its edge unchecked: the run's false-target detector at each problem start
+(a resumed run, a consortium or campaign turn) and M2's `begin`, for the disproof's twin and M2's own alike. At most
+`TWIN_EDGE_RETRIES` (3) checks again after the first in a run: the count is the node's `edgeChecks` (absent: 1), updated in the
+journal with the result (`node.updated` on `twin_work`), so a resumed run counts the earlier ones. Once the edge passes, the twin
+is used as if it had passed at once: M2 propagates over it, and a disproof's twin is reported and redirects the work. Tested in
+`orchestrator/test/informal-disproof.test.ts` with a simulated Lean whose link-lemma checks are server errors: checked again and
+used, three times and no more, and by M2.
+
 ## Labels, nogoods and the value of a lemma
 
 `Atms(state, {level?, maxEnvironments?, maxSize?}).refresh()` gives the "proved modulo" labels of the
@@ -404,7 +422,7 @@ hook reads it back:
 
 | Node | Written | Holds |
 |---|---|---|
-| `twin_work` | when the twin is made, and updated when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked, how the side ended (`pending` until it does) and its tries |
+| `twin_work` | when the twin is made (by the line, or by the run after an informal disproof), and updated when its edge is checked again and when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked and how many checks were made (`edgeChecks`), how the side ended (`pending` until it does) and its tries |
 | `alias` | when a short name is first given to a claim or edge | the problem, the id and the name: a name quoted in a prompt stays valid, and is not given to another claim |
 | `derivation_intent` | before a composed proof is submitted | what the `derivation` node will say, without the verdict |
 

@@ -2,16 +2,18 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type HarnessEvent, Journal, Projection, readEvents } from "@seshat/core";
 import { frontier, type FrontierOptions, frontierScore, MemoryStore } from "@seshat/memory";
-import { type CampaignConfig, DEFAULT_SPIRAL_TURNS, readCampaignConfig } from "./campaign-config.ts";
+import { type CampaignConfig, DEFAULT_PLATEAU_SHARE, DEFAULT_SPIRAL_TURNS, readCampaignConfig } from "./campaign-config.ts";
 import { type DigestContext, renderDigest, scoresByTurn, writeDigest } from "./campaign-digest.ts";
 import { acquireLock, backoffMinutes, beat } from "./campaign-watch.ts";
 import { DEFAULT_DEAD_ENDS } from "./dossier.ts";
 import { retirementOf } from "./dossier-build.ts";
-import { decidePlateau, modeOfTurn, type PlateauContext, spiralOf } from "./plateau.ts";
+import { decidePlateau, modeOfTurn, type PlateauContext, proportionalPlateau, spiralOf } from "./plateau.ts";
 import { writeResult } from "./result.ts";
 import { sleepFor } from "./offpeak.ts";
 import { usageLimitError } from "./provider-errors.ts";
 import { consortiumOf } from "./consortium.ts";
+import { type ImpasseReport, reportImpasse } from "./budget-gate.ts";
+import { impasseAction } from "@seshat/scheduler";
 import { frontierOptionsOfEvents } from "./frontier-view.ts";
 import type { RunResult } from "./run.ts";
 import { answersSince, turnRecords, type TurnLimit } from "./turns.ts";
@@ -117,7 +119,7 @@ export function readCampaign(dir: string): CampaignView | undefined {
 }
 
 /** What the journal says about the end of the campaign, or `undefined` when it goes on. */
-export function endOf(view: CampaignView, o: { now: number }): { reason: CampaignStop; detail: string } | undefined {
+export function endOf(view: CampaignView, o: { now: number }): { reason: CampaignStop; detail: string; impasse?: ImpasseReport } | undefined {
   const { p, events } = view;
   const settled = p.problems().find((row) => ["proved", "refuted"].includes(p.claim(row.claim_id)?.status ?? "open"));
   if (settled !== undefined && view.finished) {
@@ -133,12 +135,33 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   }
   const until = view.settings.until;
   if (until !== undefined && o.now >= Date.parse(until)) return { reason: "until", detail: `the wall-clock end ${until} has come` };
+  // A turn the gate stopped at its probe without spending repeats at the next cold restart: after two, the campaign is over (the spend-based
+  // guards below never see a turn that spends $0.00). A run with a person waits for the team instead: its impasse is a question, not a loop.
+  const usage = usageLimitStreak(events);
+  if (usage > MAX_USAGE_LIMIT_WAITS) return { reason: "ended", detail: `the provider's usage limit stopped the last ${usage} turns in a row: the campaign stops rather than wait forever` };
+  const dryTurns = dryImpasseTurns(events);
+  if (consortiumOf(events) === undefined && dryTurns >= 2) {
+    return { reason: "spiral", detail: `the last ${dryTurns} turns ended at the budget gate's impasse without spending: the problem cannot widen at this budget, and a cold restart would repeat the same probe` };
+  }
   const spiral = view.settings.spiralTurns ?? DEFAULT_SPIRAL_TURNS;
   const scores = scoresByTurn(events, p, view.frontierOptions);
   // LH6: two full cycles of the plateau modes spent without the frontier growing.
   const cycles = spiralOf(events, scores);
   if (cycles !== undefined) {
     return { reason: "spiral", detail: `the ${cycles.turns} turns of two full cycles of the five modes spent $${cycles.usd.toFixed(4)} and the frontier did not grow: out of reach at this budget, here is what is established` };
+  }
+  // IS6: a share of the campaign's dollar cap spent without the frontier growing is a `plateau` impasse, whichever rule comes first.
+  const share = view.settings.plateauShare ?? DEFAULT_PLATEAU_SHARE;
+  const dry = proportionalPlateau(scores, view.runUsd, share);
+  const row = p.problems()[0];
+  if (dry !== undefined && row !== undefined) {
+    const human = consortiumOf(events) !== undefined;
+    const spent = `$${dry.usd.toFixed(4)} (${share * 100}% of the cap of $${dry.capUsd} is $${(share * dry.capUsd).toFixed(4)}) were spent and the frontier did not grow`;
+    return {
+      reason: "spiral",
+      detail: `${spent}: a plateau impasse (${impasseAction("plateau", { human })}${human ? ": the team is asked" : ""}), out of reach at this budget, here is what is established`,
+      impasse: { problemId: row.problem_id, claimId: row.claim_id, kind: "plateau", evidence: [`no Lean progress: the frontier did not grow over $${dry.usd.toFixed(4)}, ${share * 100}% of the cap of $${dry.capUsd}`] },
+    };
   }
   let count = 0;
   for (let i = scores.length - 1; i >= 0; i--) {
@@ -218,8 +241,15 @@ export function daySpendUsd(events: readonly HarnessEvent[], totalUsd: number, d
   return spent;
 }
 
+/**
+ * The consecutive usage-limit endings at the end of the journal's turns after which the campaign stops rather than wait forever. The backoff is
+ * 1, 2, 4, ... up to 60 minutes, so 24 waits cover about 22 hours: a daily quota has reset by then, and an outage that outlasts a day is not a
+ * campaign the harness should wait on. The bound used to be 8 (about 4 hours), which cut a provider's five-hour window short.
+ */
+export const MAX_USAGE_LIMIT_WAITS = 24;
+
 /** The consecutive usage-limit endings at the end of the journal's turns: how many times in a row the provider's limit stopped a turn. */
-function usageLimitStreak(events: readonly HarnessEvent[]): number {
+export function usageLimitStreak(events: readonly HarnessEvent[]): number {
   let streak = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as HarnessEvent;
@@ -229,6 +259,25 @@ function usageLimitStreak(events: readonly HarnessEvent[]): number {
     }
   }
   return streak;
+}
+
+/**
+ * The turns at the end of the journal that ended at the budget gate's impasse without spending anything. A cold restart of such a turn repeats the
+ * same probe, which skips again for the same reason: after two in a row the campaign stops, because the spend-based guards (IS6, LH6) never see a
+ * turn that spends $0.00.
+ */
+export function dryImpasseTurns(events: readonly HarnessEvent[]): number {
+  let dry = 0;
+  const records = turnRecords(events);
+  for (let i = records.length - 1; i >= 0; i--) {
+    const end = records[i]?.end;
+    // A turn that ended at an impasse may journal the breakpoint or only its reason (an older run): both are the same loop. A breakpoint that is
+    // present but of another kind wins: the reason alone is not enough to call it the gate's impasse.
+    const impasse = end !== undefined && (end.breakpoint !== undefined ? end.breakpoint.kind === "impasse" : end.reason === "impasse");
+    if (!impasse || (end?.spent.turn.usd ?? 0) > 1e-9) break;
+    dry += 1;
+  }
+  return dry;
 }
 
 /** Runs the campaign until it ends. */
@@ -252,7 +301,14 @@ export async function runCampaign(o: CampaignOptions): Promise<CampaignEnd> {
     release();
   }
 
-  function stop(view: CampaignView, end: { reason: CampaignStop; detail: string }): CampaignEnd {
+  function stop(view: CampaignView, end: { reason: CampaignStop; detail: string; impasse?: ImpasseReport }): CampaignEnd {
+    if (end.impasse !== undefined) {
+      const report = end.impasse;
+      const human = consortiumOf(view.events) !== undefined;
+      pending.add((journal) => {
+        reportImpasse(journal, report, { human, log });
+      });
+    }
     const f = frontierSummary(view);
     const turns = view.p.turns().ended;
     const usd = view.p.totalSpend().usd;
@@ -377,6 +433,12 @@ export async function runCampaign(o: CampaignOptions): Promise<CampaignEnd> {
           thrown += 1;
           const again = readCampaign(o.dir);
           if (again === undefined) throw error;
+          // A usage limit thrown before a turn begins writes no `turn.ended`, so `usageLimitStreak` cannot see it: bound this retry too.
+          if (thrown > MAX_USAGE_LIMIT_WAITS) {
+            const done = stop(again, { reason: "ended", detail: `the provider's usage limit stopped ${thrown} attempts in a row before a turn began: the campaign stops rather than wait forever` });
+            again.close();
+            return done;
+          }
           const minutes = backoffMinutes(thrown);
           const at = clock();
           await wait(again, { reason: "usage_limit", from: at, until: at + minutes * 60_000, detail: `the model provider's usage limit was reached (${message.slice(0, 120)}); the next turn starts in ${minutes} minute(s)` });

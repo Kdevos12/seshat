@@ -16,8 +16,9 @@ export function campaignConfig(o: { turnUsd: number; allowance: number; over?: P
     limits: { turns: 3, contextTokens: 120_000 },
     sessions: 1,
     budget: { problemUsd: o.allowance, runUsd: o.allowance },
-    campaign: { spiralTurns: 1000 },
     ...o.over,
+    // The proportional stop (IS6) is off in the helper's campaigns unless a test sets `plateauShare`: their small allowances are spent on purpose.
+    campaign: { plateauShare: 1, ...(o.over?.campaign ?? { spiralTurns: 1000 }) },
   };
 }
 

@@ -7,7 +7,7 @@ import { Journal, newId, statementIdV0 } from "@seshat/core";
 import type { GrowthPoint } from "@seshat/memory";
 import { gateSettings } from "@seshat/scheduler";
 import { armConfig } from "../src/ablation.ts";
-import { BudgetGate, DEFAULT_LONG_TRIAGE_USD, DEFAULT_SHOW, DEFAULT_SHOW_ALL, Ledger, lockedViewOf, LONG_STATEMENT_CHARS, longProofConfigProblems, MAX_PROOF_CHARS, recordTriage, SHORT_PROOF_CHARS, triageOfNodes, triageProblem, type TriageResult, TRIAGE_KIND } from "../src/index.ts";
+import { BudgetGate, DEFAULT_LONG_TRIAGE_USD, DEFAULT_SHOW, DEFAULT_SHOW_ALL, factNames, Ledger, lockedViewOf, LONG_STATEMENT_CHARS, longProofConfigProblems, MAX_PROOF_CHARS, recordTriage, SHORT_PROOF_CHARS, triageOfNodes, triageProblem, type TriageResult, TRIAGE_KIND } from "../src/index.ts";
 import { experimentArms } from "../src/experiments.ts";
 import { DEFAULT_CONFIG } from "../src/run.ts";
 import { DEFAULTS_SETS } from "../src/student.ts";
@@ -38,7 +38,8 @@ describe("triageProblem (PA14)", () => {
       { informal: accepted(Array.from({ length: 13 }, (_, i) => `${i + 1}. step`).join("\n")) },
     ];
     for (const c of cases) {
-      assert.equal(triageProblem({ ...c, budgetUsd: 0.5 }).class, "skip", JSON.stringify(c).slice(0, 60));
+      assert.equal(triageProblem({ ...c, budgetUsd: 0.05 }).class, "skip", JSON.stringify(c).slice(0, 60));
+      assert.equal(triageProblem({ ...c, budgetUsd: 0.5 }).class, "short", "a $0.56 campaign can pay a short try: the old $1 floor was too high");
       assert.equal(triageProblem({ ...c, budgetUsd: 5 }).class, "short");
       assert.equal(triageProblem(c).class, "short", "an unknown budget is not small");
     }
@@ -51,6 +52,26 @@ describe("triageProblem (PA14)", () => {
     assert.ok(triageProblem({ informal: undefined, budgetUsd: 0.1 }).reasons.some((x) => /no informal proof/.test(x)));
   });
 
+  it("reads a fact that is a description, not a declaration name, as unknown rather than as a missing lemma", () => {
+    const descriptions = [
+      "A complete graph is bipartite only for at most two vertices.",
+      "The constructed graph is connected because a clique and a cycle joined by a bridge form one component.",
+      "The ceiling of 186/37 is 6.",
+    ];
+    assert.deepEqual(factNames(descriptions), []);
+    assert.deepEqual(factNames(["`Nat.ceil` of a rational lies strictly between 5 and 6"]), ["Nat.ceil"], "a name in a sentence is still a name");
+    assert.deepEqual(factNames(["Nat.add_comm", "`SimpleGraph.Connected`", "Nat.add_comm"]), ["Nat.add_comm", "SimpleGraph.Connected"]);
+    // The conj58 run: five prose facts, no name found, and the triage said skip. A description is not evidence of a missing lemma.
+    const r = triageProblem({ informal: accepted(proof(500), descriptions), searched: true, budgetUsd: 0.56 });
+    assert.equal(r.class, "short");
+    assert.ok(r.reasons.some((x) => /descriptions, not Mathlib declaration names/.test(x)));
+    assert.ok(!r.reasons.some((x) => /under half are in Mathlib/.test(x)));
+    // A name that search did not find is still a missing lemma, and half missing is still a short try.
+    const missing = triageProblem({ informal: accepted(proof(500), ["Nat.add_comm", "Nat.mul_comm"], []), searched: true, budgetUsd: 0.56 });
+    assert.equal(missing.class, "short");
+    assert.ok(missing.reasons.some((x) => /under half are in Mathlib/.test(x)));
+  });
+
   it("long: only under longProof, for an accepted proof over the short limits whose facts are found, with room in the allowance", () => {
     const longProof = { longUsd: DEFAULT_LONG_TRIAGE_USD };
     const tooLong = accepted(proof(MAX_PROOF_CHARS + 1), ["a", "b"], ["a", "b"]);
@@ -58,8 +79,8 @@ describe("triageProblem (PA14)", () => {
     assert.equal(triageProblem({ informal: tooLong, budgetUsd: 1, ...longProof }).class, "long", "the allowance may be the setting itself");
     assert.equal(triageProblem({ informal: accepted(Array.from({ length: 13 }, (_, i) => `${i + 1}. step`).join("\n")), ...longProof }).class, "long", "many steps, an unknown allowance");
     assert.equal(triageProblem({ informal: tooLong, budgetUsd: 5 }).class, "short", "without longProof nothing changes");
-    assert.equal(triageProblem({ informal: tooLong, budgetUsd: 0.5 }).class, "skip");
-    assert.equal(triageProblem({ informal: tooLong, budgetUsd: 0.5, ...longProof }).class, "skip", "under the setting: as before");
+    assert.equal(triageProblem({ informal: tooLong, budgetUsd: 0.05 }).class, "skip");
+    assert.equal(triageProblem({ informal: tooLong, budgetUsd: 0.05, ...longProof }).class, "skip", "under the setting: as before");
     assert.equal(triageProblem({ informal: tooLong, budgetUsd: 5, longUsd: 8 }).class, "short");
     // Not long: half the facts are missing, no lookup, an unaccepted proof.
     assert.equal(triageProblem({ informal: accepted(proof(MAX_PROOF_CHARS + 1), ["a", "b", "c"], ["x"]), budgetUsd: 5, ...longProof }).class, "short");

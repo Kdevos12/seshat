@@ -750,6 +750,19 @@ export interface EventDataMap {
     reason: string;
   };
   /**
+   * An impasse was detected on a problem (plan change IS0, documentation/scheduler.md, "Impasses"): evidence that the current path is dead, and the
+   * action the policy table (`IMPASSE_POLICY` in @seshat/scheduler) gave it. `claimId` is the claim the impasse is about, when it is one; `evidence`
+   * says what was seen, in short lines. One event per occurrence, a problem, a kind and a claim: a resumed run reads it back and does not detect or
+   * act on it again. Written by the orchestrator only. It is a scheduling decision and changes no claim.
+   */
+  "impasse.detected": {
+    problemId: string;
+    claimId?: string;
+    kind: ImpasseKind;
+    evidence: string[];
+    action: ImpasseAction;
+  };
+  /**
    * A child began (documentation/runs.md, "Children"): a delegated piece of work of a run, started through `runChild`. `kind` is one of
    * `CHILD_KINDS`; `goal` is a claim or an evidence need; `capUsd` and `capTokens` are the ledger carved for it from its parent's remainder;
    * `tools` are the capability ids it may use; `output` is the node or event kind it writes; `resumeKey` is how a resume recognizes it as done.
@@ -942,12 +955,23 @@ export const EVENT_TYPES: readonly EventType[] = [
   "problem.parked",
   "child.started",
   "child.finished",
+  "impasse.detected",
 ];
 
 /** The launches the budget gate answers for, what it can answer, and who can answer (`budget.gated`). */
 export const GATE_SITES = ["wave", "session", "task", "judge"] as const;
 export const GATE_ACTIONS = ["launch", "probe", "skip", "widen"] as const;
 export const GATE_DECIDERS = ["rule", "floor", "probe", "progress", "decide", "memory"] as const;
+
+/**
+ * What an impasse can be (plan change IS0): the target is false, the model checks itself, a hole is ill-posed, a session oscillates, checks are
+ * refused, the work plateaus, a library piece is missing, the gate defers to the model, the formal statement may not say what was meant.
+ */
+export const IMPASSE_KINDS = ["false_target", "self_check", "ill_posed_hole", "oscillation", "refused_checks", "plateau", "missing_library", "gate_override", "fidelity"] as const;
+export type ImpasseKind = (typeof IMPASSE_KINDS)[number];
+/** What the policy table can answer for one: turn the work to another target, redraft, end the session, end the problem's work, ask the team. */
+export const IMPASSE_ACTIONS = ["redirect", "redraft", "stop_session", "stop_problem", "ask"] as const;
+export type ImpasseAction = (typeof IMPASSE_ACTIONS)[number];
 
 export function isEventType(value: unknown): value is EventType {
   return typeof value === "string" && (EVENT_TYPES as readonly string[]).includes(value);
