@@ -70,6 +70,18 @@ describe("the prove/refute twin", () => {
     w.close();
   });
 
+  it("negates the whole statement: a header's section variables go inside, and the link is a let", async () => {
+    const w = world();
+    const header = "import Mathlib\n\nvariable (n : ℕ)";
+    const a = (await w.memory.ensureClaim({ statement: ": n + 0 = n", origin: "test", header })).claimId;
+    const twin = await createTwin({ memory: w.memory, validate: w.validate, header }, a);
+    assert.equal(twin.checked, true);
+    assert.equal(w.memory.claim(twin.negationId)?.statement, ": ¬ (∀ (n : ℕ), n + 0 = n)");
+    assert.equal(w.memory.claim(twin.negationId)?.header, header, "the header stays; the statement's binders shadow its variable");
+    assert.equal(w.memory.edge(twin.edgeId)?.link?.statement, ": let Q := (∀ (n : ℕ), n + 0 = n); ¬Q ↔ ¬Q");
+    w.close();
+  });
+
   it("is settled as refuted when the negation is proved, and the graph says so at the level asked", async () => {
     const w = world();
     const a = await claim(w, A);
