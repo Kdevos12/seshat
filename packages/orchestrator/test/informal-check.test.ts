@@ -195,6 +195,8 @@ describe("a disproof's counterexample, computed before its acceptance (IS2)", ()
     assert.match(python, /a program for compute\.python: Python 3, which may import/);
     const sage = counterexamplePrompt({ statement: base.statement, proof: DISPROOF, tool: "compute.sage" });
     assert.match(sage, /a program for compute\.sage: SageMath, in Python syntax, with no `import`/);
+    // The conj58 check failed on `1 << v`: Sage's preparser had made the literal a Rational, and `&` met it.
+    assert.match(sage, /preparser turns an integer literal into a Rational, so a bit mask written `1 << v` fails on `&`: write `int\(1\) << v`/);
     assert.match(sage, /print\(\{'name': str\(value\), \.\.\.\}\)/);
   });
 

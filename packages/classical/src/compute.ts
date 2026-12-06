@@ -81,10 +81,18 @@ export interface ComputeTool {
  * The registry's compute tool, as tool runs of `actor` in `scope`: the first of `computeOrder(needs)` that the host offers, and,
  * when a call finds it unavailable (no Pyodide, Sage down), the next one, for this call and the later ones. A call whose code has no
  * text for a capability passes over that one (`ComputeCode`) without marking it unavailable. Undefined when the host offers none. No
- * health check is made: the first call finds out.
+ * health check is made: the first call finds out. `prefer` puts a capability first when the host offers it: the counterexample check
+ * prefers `compute.python`, whose integers are Python's, because Sage's preparser turns an integer literal into a Rational and a bit mask
+ * (`1 << v`) then fails on `&`.
  */
-export function registryCompute(registry: Pick<Registry, "offers" | "invoke" | "release">, options: { actor: string; scope: string; needs?: readonly ComputeNeed[] }): ComputeTool | undefined {
-  const candidates = computeOrder(options.needs).filter((id) => registry.offers(id));
+export function registryCompute(
+  registry: Pick<Registry, "offers" | "invoke" | "release">,
+  options: { actor: string; scope: string; needs?: readonly ComputeNeed[]; prefer?: string },
+): ComputeTool | undefined {
+  const order = computeOrder(options.needs);
+  const preferred = options.prefer;
+  const ordered = preferred !== undefined && order.includes(preferred) ? [preferred, ...order.filter((id) => id !== preferred)] : order;
+  const candidates = ordered.filter((id) => registry.offers(id));
   if (candidates.length === 0) return undefined;
   /** The capabilities a call found unavailable: the later calls pass over them. */
   const down = new Set<string>();

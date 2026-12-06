@@ -1824,7 +1824,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                 },
               });
               // The host's compute tool, for a disproof's counterexample (IS2); undefined when the host offers none.
-              const counterexampleTool = registryCompute(registry, { actor: "harness:informal", scope: `informal-counterexample:${entry.id}` });
+              const counterexampleTool = registryCompute(registry, { actor: "harness:informal", scope: `informal-counterexample:${entry.id}`, prefer: "compute.python" });
               const outcome = await runInformalLoop({
                 settings,
                 llm,

@@ -467,6 +467,25 @@ describe("the host's compute tool for the stage", () => {
     assert.equal(registryCompute({ ...registry, offers: () => false } as never, { actor: "a", scope: "s" }), undefined);
   });
 
+  it("puts a preferred capability first when the host offers it, and adds none the host does not offer", async () => {
+    const calls: string[] = [];
+    const registry = {
+      offers: (id: string) => id === "compute.python" || id === "compute.sage",
+      invoke: async (id: string) => {
+        calls.push(id);
+        return { output: { result_type: "statement", stdout: `${id}\n`, elapsed_ms: 1 } };
+      },
+      release: async () => {},
+    };
+    // The counterexample check prefers Python: Sage's preparser turns `1 << v` into a bit mask on Rationals and fails.
+    const tool = registryCompute(registry as never, { actor: "a", scope: "s", prefer: "compute.python" });
+    assert.equal(tool?.capability, "compute.python");
+    assert.deepEqual(await tool?.run("print(1)", { timeoutSec: 5 }), { stdout: "compute.python\n" });
+    assert.deepEqual(calls, ["compute.python"]);
+    const sageOnly = { ...registry, offers: (id: string) => id === "compute.sage" };
+    assert.equal(registryCompute(sageOnly as never, { actor: "a", scope: "s", prefer: "compute.python" })?.capability, "compute.sage");
+  });
+
   it("is Sage when compute.python is offered but cannot be reached, for that call and the later ones", async () => {
     const calls: string[] = [];
     const codes: string[] = [];

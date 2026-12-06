@@ -450,7 +450,7 @@ export function counterexamplePrompt(o: { statement: string; doc?: string; proof
     o.doc !== undefined && o.doc.trim() !== "" ? `Its description in words:\n${o.doc.trim()}` : "",
     `The disproof:\n${o.proof.trim()}`,
     "If the counterexample is a concrete finite object whose quantities a short program computes in seconds (numbers, a graph, a matrix, a finite set), " +
-      `answer computable true and write a program for ${o.tool}: ${sage ? "SageMath, in Python syntax, with no `import` (Sage refuses them; its own functions, such as `graphs` and `Graph`, are there)" : "Python 3, which may import the standard library, sympy and networkx"}. ` +
+      `answer computable true and write a program for ${o.tool}: ${sage ? "SageMath, in Python syntax, with no `import` (Sage refuses them; its own functions, such as `graphs` and `Graph`, are there). Sage's preparser turns an integer literal into a Rational, so a bit mask written `1 << v` fails on `&`: write `int(1) << v` or use sets of neighbours" : "Python 3, which may import the standard library, sympy and networkx"}. ` +
       `It runs in a sandbox: no network, no files, no input, at most ${COUNTEREXAMPLE_TIMEOUT_SEC} seconds. ` +
       "It builds the counterexample as the disproof gives it and computes, from the definitions in the Lean statement and not from the disproof's own claims, " +
       "each quantity the disproof states for it, with each hypothesis as true or false and the statement's conclusion as true or false. " +
