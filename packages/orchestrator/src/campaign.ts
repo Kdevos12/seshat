@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type HarnessEvent, Journal, Projection, readEvents } from "@seshat/core";
 import { frontier, type FrontierOptions, frontierScore, MemoryStore } from "@seshat/memory";
-import { type CampaignConfig, DEFAULT_PLATEAU_SHARE, DEFAULT_SPIRAL_TURNS, readCampaignConfig } from "./campaign-config.ts";
+import { type CampaignConfig, DEFAULT_SPIRAL_TURNS, effectivePlateauShare, readCampaignConfig } from "./campaign-config.ts";
 import { type DigestContext, renderDigest, scoresByTurn, writeDigest } from "./campaign-digest.ts";
 import { acquireLock, backoffMinutes, beat } from "./campaign-watch.ts";
 import { DEFAULT_DEAD_ENDS } from "./dossier.ts";
@@ -151,7 +151,7 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
     return { reason: "spiral", detail: `the ${cycles.turns} turns of two full cycles of the five modes spent $${cycles.usd.toFixed(4)} and the frontier did not grow: out of reach at this budget, here is what is established` };
   }
   // IS6: a share of the campaign's dollar cap spent without the frontier growing is a `plateau` impasse, whichever rule comes first.
-  const share = view.settings.plateauShare ?? DEFAULT_PLATEAU_SHARE;
+  const share = effectivePlateauShare(view.runUsd, view.settings.plateauShare);
   const dry = proportionalPlateau(scores, view.runUsd, share);
   const row = p.problems()[0];
   if (dry !== undefined && row !== undefined) {

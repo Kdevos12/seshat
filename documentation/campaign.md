@@ -128,10 +128,14 @@ mode adds is a Lean statement or an evidence need, and only the certifier's kern
   The second rule of plan change LH6, the same plan revision three times, has nothing to read: there is no plan without the research agent (Tasks 46 to 48). It does not apply.
 - **The proportional stop.** The two rules above count turns, which a small cap cannot afford: eight turns at $0.15 is most of a $1.50 allowance. So the campaign also
   stops when the dollars spent since the frontier's score last grew (the same score the plateau modes and the spiral detector read, every turn counted, in a mode or not)
-  reach a share of the run's allowance: `campaign.plateauShare`, default 0.25, a number above 0 and at most 1. The stop is a `plateau` impasse: the supervisor reports it
+  reach a share of the run's allowance. An explicit `campaign.plateauShare` (a number above 0 and at most 1) is that share. Without one, the effective share is the base
+  quarter raised to 0.3, the gate's own short try (`SHORT_PROBES` 3 x `probeFraction` 0.1), so the stop cannot end a short try before the gate's cap; and for a cap at
+  or under $2 it is raised to 0.8, because a small cap's first sessions must build the graph and the definitions before the frontier can grow at all. The first conj58
+  campaign is why: a quarter of its $0.56 cap was $0.14, under its own short cap of $0.17, so the proportional stop would have ended the very try the triage had granted.
+  The stop is a `plateau` impasse: the supervisor reports it
   through `reportImpasse` (journaled once as `impasse.detected`, with the evidence of the dry spend) and takes the action of the policy table
   ([scheduler.md](scheduler.md#impasses)): `stop_problem`, or `ask` for a run with a consortium, where the campaign also stops as `spiral` and the digest says the team is asked. Whichever rule comes
-  first ends the campaign, so a large allowance keeps the older rules in practice (a quarter of $150 is never reached in ten turns). A run without an allowance has no
+  first ends the campaign, so a large allowance keeps the older rules in practice (0.3 of $150 is $45, never reached in ten turns). A run without an allowance has no
   share to take. It changes no claim's status.
 - **The honest report.** A spiral writes "Out of reach at this budget; here is what is established" in the digest (above the frontier) and in `RESULT.md`
   (under the headline, with the turns and dollars spent), and the frontier follows in both. Nothing in the frontier is a proof of the target.

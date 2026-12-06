@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ofType } from "./m0-helpers.ts";
 import { campaignConfig, failing, simulatedCampaign } from "./campaign-helpers.ts";
-import { campaignConfigProblems, DEFAULT_PLATEAU_SHARE, proportionalPlateau, type TurnScore } from "../src/index.ts";
+import { campaignConfigProblems, DEFAULT_PLATEAU_SHARE, effectivePlateauShare, MIN_PLATEAU_SHARE, proportionalPlateau, SMALL_PLATEAU_CAP_USD, SMALL_PLATEAU_SHARE, type TurnScore } from "../src/index.ts";
 
 const scoresOf = (n: number, score: (i: number) => number = () => 1): TurnScore[] => Array.from({ length: n }, (_, i) => ({ turn: i + 1, score: score(i), usd: 0.15 }));
 
@@ -33,8 +33,20 @@ describe("the proportional stop (IS6)", () => {
     assert.equal(ofType(run.events, "impasse.detected").filter((e) => e.data.kind === "plateau").length, 0);
   });
 
-  it("defaults to a quarter of the cap", () => {
+  it("keeps a quarter as the base default, raised so it never preempts the short try and, for a small cap, to a large share", () => {
     assert.equal(DEFAULT_PLATEAU_SHARE, 0.25);
+    // The gate's short try is SHORT_PROBES (3) x probeFraction (0.1) = 0.3 of the cap: a 0.25 stop would end it first.
+    assert.equal(effectivePlateauShare(150, undefined), MIN_PLATEAU_SHARE);
+    assert.equal(effectivePlateauShare(2.01, undefined), MIN_PLATEAU_SHARE);
+    // A small cap gets 0.8: its first sessions must build the formalization before a plateau means anything.
+    assert.equal(effectivePlateauShare(SMALL_PLATEAU_CAP_USD, undefined), SMALL_PLATEAU_SHARE);
+    assert.equal(effectivePlateauShare(0.4968, undefined), SMALL_PLATEAU_SHARE);
+    // An explicit setting wins, and no cap means no rule.
+    assert.equal(effectivePlateauShare(0.4968, 0.25), 0.25);
+    assert.equal(effectivePlateauShare(undefined, undefined), MIN_PLATEAU_SHARE);
+    // The conj58 cap: the old quarter was $0.124, under the short cap of $0.149; the relaxed share is $0.397.
+    assert.ok(effectivePlateauShare(0.4968, undefined) * 0.4968 > 0.3 * 0.4968, "the stop no longer preempts the short try");
+    assert.equal((effectivePlateauShare(0.4968, undefined) * 0.4968).toFixed(3), "0.397");
   });
 
   it("counts the dollars since the frontier last grew: growth resets them, no cap means no rule, the share is a setting", () => {

@@ -31,8 +31,32 @@ export const CAMPAIGN_KEYS = ["usdPerDay", "until", "spiralTurns", "dossierToken
 
 export const DEFAULT_SPIRAL_TURNS = 8;
 
-/** The default of `plateauShare`: a quarter of the campaign's dollar cap spent without the frontier growing is a plateau impasse (IS6). */
+/** The base default of `plateauShare`: a quarter of the campaign's dollar cap spent without the frontier growing is a plateau impasse (IS6). */
 export const DEFAULT_PLATEAU_SHARE = 0.25;
+
+/**
+ * The least share the default proportional stop may use: the gate's `short` try spends at most `SHORT_PROBES` (3) x `probeFraction` (0.1) = 0.3 of the
+ * cap, so a stop at 0.25 would end a short try before the gate's own bound. Kept in step with those two constants (`triage.ts`, `gate.ts`).
+ */
+export const MIN_PLATEAU_SHARE = 0.3;
+
+/** A cap at or under this many dollars is small: its first sessions must build the formalization, so the default share is raised to `SMALL_PLATEAU_SHARE`. */
+export const SMALL_PLATEAU_CAP_USD = 2;
+
+/** The default share of a small cap the dry spend must reach before a plateau impasse: 0.8, more than three times the base quarter. */
+export const SMALL_PLATEAU_SHARE = 0.8;
+
+/**
+ * The share of the cap the proportional stop actually uses. An explicit `plateauShare` wins, whatever the cap. Otherwise the base quarter is raised to
+ * `MIN_PLATEAU_SHARE` (so the stop cannot preempt the gate's own short try) and, under `SMALL_PLATEAU_CAP_USD`, to `SMALL_PLATEAU_SHARE`. The first
+ * conj58 campaign set no share, and a quarter of its $0.56 cap was $0.14, under its short cap of $0.17: the stop would have ended the try first.
+ */
+export function effectivePlateauShare(capUsd: number | undefined, share: number | undefined): number {
+  if (share !== undefined) return share;
+  const base = Math.max(DEFAULT_PLATEAU_SHARE, MIN_PLATEAU_SHARE);
+  const small = capUsd !== undefined && capUsd > 0 && capUsd <= SMALL_PLATEAU_CAP_USD;
+  return small ? Math.max(base, SMALL_PLATEAU_SHARE) : base;
+}
 
 /**
  * The session cap of a campaign: a prover's sessions are numbered over the whole campaign and money, time and the guard bound it, so the number a
