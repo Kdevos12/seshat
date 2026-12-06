@@ -53,8 +53,12 @@ const labels = new Atms(state).refresh();                      // proved-modulo 
 `createVariant(memory, {from, relation, statement?, header?, gloss?, domain?, origin?, attemptId?,
 note?})` states the variant with `ensureClaim` (so a statement the memory has is that claim, and the
 variant's `parentId` is the claim it comes from) and adds the edge with `proposeEdge`, as
-`proposed`. A negation may leave out its statement: it is `: ¬ (∀ binders, type)`, the claim's
-statement as one proposition. The variant is read under the claim's header unless one is given.
+`proposed`. A negation may leave out its statement: it is `: ¬ (∀ section, binders, type)`, the
+claim's statement as one proposition. The claim's header may declare section variables with
+`variable` (`{α : Type*} [Fintype α] (G : SimpleGraph α)`); they go **inside** the negation, because
+the negation is of the whole statement, and the variant is read under the claim's header unless one
+is given (`∀ G, ¬ P` would be a stronger, different statement). The variant's own statement binds
+them explicitly; the header may keep the `variable` command, whose binders the statement shadows.
 
 | Relation | Edge | Link lemma |
 |---|---|---|
@@ -73,12 +77,18 @@ proposition `(∀ binders, type)`):
 | `implies`, `strengthens` | `F → T` |
 | `special_case_of`, `instance_of` | `T → F` (the general statement implies the special one) |
 | `equiv` | `F ↔ T` |
-| `negation_of` | `F ↔ ¬ T` |
+| `negation_of` | `F ↔ ¬ T`; when `F` is that negation, `let Q := T; ¬Q ↔ ¬Q` |
 | `decomposes_into` | `T1 → ... → Tn → F` (the parts imply the whole) |
 | `refuted_by` | `T → ¬ F` (the counterexample refutes the claim) |
 
 `uses`, `derived_from` and `cites` have no lemma and do not propagate. An edge between the same
 claims and of the same kind is added once. Informal claims have no variants and no lemmas.
+
+When `F` is exactly the negation the graph writes for `T`, the `negation_of` lemma is stated as
+`let Q := T; ¬Q ↔ ¬Q`: writing the universe-polymorphic proposition twice would give the two sides
+different universe metavariables, which `Iff.rfl` cannot identify. The `let` pins one, and
+`Q` unfolds to `T` for the composition rules. A `negation_of` edge proposed between statements that
+are not that pair keeps the plain `F ↔ ¬ T` shape, and Lean checks it as it stands.
 
 `checkEdge({memory, validate, header?, closers?, propose?, attemptId?, log?}, edgeId)` makes an edge
 `lean_checked`: it states the lemma as a claim of its own, submits proofs of it through `validate`,
@@ -239,7 +249,9 @@ a seed or not, does judge it.
 
 A claim and its negation are a twin: `createTwin({memory, validate, header?, ...}, claimId)` creates
 the negation as a variant, adds the `negation_of` edge, and checks it (`Iff.rfl` closes the standard
-negation). Proving the negation refutes the claim and proving the claim refutes the negation
+negation, written as a `let` so its universes are shared). The negation is of the whole statement,
+section variables included: `¬ ∀ α inst G, ...`, not `∀ α inst G, ¬ ...`. Proving the negation
+refutes the claim and proving the claim refutes the negation
 (`negation_of/proved` and `negation_of/proved-back`), so once the edge is `lean_checked` the graph
 decides one side from the other.
 

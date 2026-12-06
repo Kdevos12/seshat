@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { applied, closedProp, linkFor, linkStatement, negationStatement, paren, parseSignature, variantEdge, VARIANT_RELATIONS } from "../src/index.ts";
+import { applied, closedProp, linkFor, linkStatement, negationStatement, paren, parseSignature, sectionBinders, variantEdge, VARIANT_RELATIONS } from "../src/index.ts";
 
 describe("statements in signature form", () => {
   it("are cut at the first colon outside brackets, with the explicit binders named", () => {
@@ -27,6 +27,42 @@ describe("statements in signature form", () => {
     assert.equal(negationStatement("(n : ℕ) : n + 0 = n"), ": ¬ (∀ (n : ℕ), n + 0 = n)");
     assert.equal(applied("exact L X", sig), "exact L X n");
     assert.equal(applied("h", parseSignature(": True")), "h");
+  });
+
+  it("take a header's section variables into the negation, because the negation is of the whole statement", () => {
+    const header = [
+      "import FormalConjectures.Util.ProblemImports",
+      "namespace N",
+      "open SimpleGraph",
+      "variable {α : Type*} [Fintype α] [DecidableEq α] [Nontrivial α] (G : SimpleGraph α)",
+      "variable (unused : ℕ)",
+      "",
+    ].join("\n");
+    const statement = "(hG : G.Connected) : Nat.ceil (G.b / G.l_avg) ≤ G.largestInducedForestSize";
+    assert.equal(sectionBinders(header, statement), "{α : Type*} [Fintype α] [DecidableEq α] [Nontrivial α] (G : SimpleGraph α)");
+    assert.equal(
+      negationStatement(statement, header),
+      ": ¬ (∀ {α : Type*} [Fintype α] [DecidableEq α] [Nontrivial α] (G : SimpleGraph α), ∀ (hG : G.Connected), Nat.ceil (G.b / G.l_avg) ≤ G.largestInducedForestSize)",
+    );
+    // A header without variables changes nothing, and a variable the statement does not use stays out.
+    assert.equal(negationStatement(statement), ": ¬ (∀ (hG : G.Connected), Nat.ceil (G.b / G.l_avg) ≤ G.largestInducedForestSize)");
+    assert.equal(sectionBinders(header, ": True"), "");
+  });
+
+  it("writes the negation_of link of a closed negation with a `let`, so the two sides share one universe", () => {
+    const header = "import Mathlib\n\nvariable {α : Type*} [Fintype α] (G : SimpleGraph α)\n";
+    const statement = "(hG : G.Connected) : G.IsConnected";
+    const negated = negationStatement(statement, header);
+    const link = linkFor(
+      "negation_of",
+      { id: "clm_twin000001", statement: negated, header },
+      [{ id: "clm_claim00001", statement, header }],
+    );
+    const closed = "(∀ {α : Type*} [Fintype α] (G : SimpleGraph α), ∀ (hG : G.Connected), G.IsConnected)";
+    assert.equal(link?.statement, `: let Q := ${closed}; ¬Q ↔ ¬Q`);
+    // A link whose from statement is not that negation keeps the plain shape.
+    const plain = linkFor("negation_of", { id: "clm_other00001", statement: ": ¬ True", header }, [{ id: "clm_claim00001", statement, header }]);
+    assert.equal(plain?.statement, ": (¬ True) ↔ ¬ (∀ (hG : G.Connected), G.IsConnected)");
   });
 });
 
