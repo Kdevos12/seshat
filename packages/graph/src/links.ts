@@ -64,7 +64,11 @@ export function linkStatement(kind: EdgeKind, from: string, to: readonly string[
       // proposition written twice; a `let` pins its universes so `Iff.rfl` proves the lemma.
       const closed = paren(parseSignature(to[0] as string), section.to?.[0] ?? "");
       const negated = `: ¬ ${closed}`;
-      if (parseSignature(from).type === parseSignature(negated).type) return `: let Q := ${closed}; ¬Q ↔ ¬Q`;
+      const fromSignature = parseSignature(from);
+      const negatedSignature = parseSignature(negated);
+      if (fromSignature.binders === negatedSignature.binders && fromSignature.type === negatedSignature.type) {
+        return `: let Q := ${closed}; ¬Q ↔ ¬Q`;
+      }
       return `: ${f} ↔ ¬ ${first}`;
     }
     case "decomposes_into":
