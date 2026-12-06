@@ -82,9 +82,9 @@ export async function createVariant(memory: MemoryStore, input: VariantInput): P
   const source = memory.claim(input.from);
   if (source === undefined) throw new Error(`createVariant: unknown claim ${input.from}`);
   if (source.kind === "informal") throw new Error(`createVariant: claim ${input.from} is informal; a variant needs a Lean statement`);
-  const statement = input.statement ?? (input.relation === "negation" ? negationStatement(source.statement, source.header) : undefined);
-  if (statement === undefined) throw new Error(`createVariant: a ${input.relation} needs its statement`);
   const header = input.header ?? source.header;
+  const statement = input.statement ?? (input.relation === "negation" ? negationStatement(source.statement, header) : undefined);
+  if (statement === undefined) throw new Error(`createVariant: a ${input.relation} needs its statement`);
   const ensured = await memory.ensureClaim({
     statement,
     origin: input.origin ?? memory.actor,
