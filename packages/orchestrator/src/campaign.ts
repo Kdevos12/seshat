@@ -18,6 +18,7 @@ import { frontierOptionsOfEvents } from "./frontier-view.ts";
 import type { RunResult } from "./run.ts";
 import { answersSince, turnRecords, type TurnLimit } from "./turns.ts";
 import { latestSteer } from "./team.ts";
+import { runShape, type ShapeInput } from "./run-shape.ts";
 
 /**
  * The supervisor of a campaign (`harness campaign`, documentation/campaign.md): a loop of consortium turns that do not wait. After each turn it
@@ -118,6 +119,18 @@ export function readCampaign(dir: string): CampaignView | undefined {
   return { ...base, events, p, finished, close: () => p.close() };
 }
 
+/**
+ * Whether an impasse can be put to a team that will answer, which only a consortium run waits for. A digest campaign has consortium turns
+ * too (`harness campaign`), but nobody is asked: its impasses go into the digest and the next turn starts by itself. Treating it as a
+ * human run is what let refute-4 restart a probe that had made no progress 24 times in a row; the dry-turn guard must see it as a machine.
+ */
+export function waitsForTeam(events: readonly HarnessEvent[]): boolean {
+  const started = events.find((event) => event.type === "run.started");
+  const config = started?.type === "run.started" ? (started.data.config as ShapeInput | undefined) : undefined;
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return false;
+  return runShape(config).human === "consortium";
+}
+
 /** What the journal says about the end of the campaign, or `undefined` when it goes on. */
 export function endOf(view: CampaignView, o: { now: number }): { reason: CampaignStop; detail: string; impasse?: ImpasseReport } | undefined {
   const { p, events } = view;
@@ -136,11 +149,12 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   const until = view.settings.until;
   if (until !== undefined && o.now >= Date.parse(until)) return { reason: "until", detail: `the wall-clock end ${until} has come` };
   // A turn the gate stopped at its probe without spending repeats at the next cold restart: after two, the campaign is over (the spend-based
-  // guards below never see a turn that spends $0.00). A run with a person waits for the team instead: its impasse is a question, not a loop.
+  // guards below never see a turn that spends $0.00). A consortium run waits for the team instead: its impasse is a question, not a loop. A
+  // digest campaign has consortium turns but nobody answers, so it must be stopped like a machine run (refute-4 restarted such a probe 24 times).
   const usage = usageLimitStreak(events);
   if (usage > MAX_USAGE_LIMIT_WAITS) return { reason: "ended", detail: `the provider's usage limit stopped the last ${usage} turns in a row: the campaign stops rather than wait forever` };
   const dryTurns = dryImpasseTurns(events);
-  if (consortiumOf(events) === undefined && dryTurns >= 2) {
+  if (!waitsForTeam(events) && dryTurns >= 2) {
     return { reason: "spiral", detail: `the last ${dryTurns} turns ended at the budget gate's impasse without spending: the problem cannot widen at this budget, and a cold restart would repeat the same probe` };
   }
   const spiral = view.settings.spiralTurns ?? DEFAULT_SPIRAL_TURNS;
@@ -155,7 +169,7 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   const dry = proportionalPlateau(scores, view.runUsd, share);
   const row = p.problems()[0];
   if (dry !== undefined && row !== undefined) {
-    const human = consortiumOf(events) !== undefined;
+    const human = waitsForTeam(events);
     const spent = `$${dry.usd.toFixed(4)} (${share * 100}% of the cap of $${dry.capUsd} is $${(share * dry.capUsd).toFixed(4)}) were spent and the frontier did not grow`;
     return {
       reason: "spiral",
@@ -304,7 +318,7 @@ export async function runCampaign(o: CampaignOptions): Promise<CampaignEnd> {
   function stop(view: CampaignView, end: { reason: CampaignStop; detail: string; impasse?: ImpasseReport }): CampaignEnd {
     if (end.impasse !== undefined) {
       const report = end.impasse;
-      const human = consortiumOf(view.events) !== undefined;
+      const human = waitsForTeam(view.events);
       pending.add((journal) => {
         reportImpasse(journal, report, { human, log });
       });

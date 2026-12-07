@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { HarnessEvent } from "@seshat/core";
-import { acquireLock, beat, campaignOver, dryImpasseTurns, MAX_USAGE_LIMIT_WAITS, openForAnswers, recordHint, RunSetupError, runCampaign, runShape, shapeProblems, usageLimitStreak, watchCampaign } from "../src/index.ts";
+import { acquireLock, beat, campaignOver, dryImpasseTurns, endOf, MAX_USAGE_LIMIT_WAITS, openForAnswers, recordHint, RunSetupError, runCampaign, runShape, shapeProblems, usageLimitStreak, waitsForTeam, watchCampaign, type CampaignView } from "../src/index.ts";
 import { certifier } from "./resume-helpers.ts";
 import { check, ofType, say, tempDir } from "./m0-helpers.ts";
 import { campaignConfig, failing, simulatedCampaign } from "./campaign-helpers.ts";
@@ -122,6 +122,32 @@ describe("a campaign", () => {
     const reasonOnly = (turn: number): HarnessEvent =>
       ({ type: "turn.ended", seq: turn * 10 + 1, data: { runId: "run_1", turn, reason: "impasse", detail: "the gate stopped it", spent: { turn: spent, run: spent }, minutes: 0, waiting: ["p"] } }) as unknown as HarnessEvent;
     assert.equal(dryImpasseTurns([started(1), reasonOnly(1)]), 1, "a turn whose impasse is only its reason counts too");
+  });
+
+  it("stops a digest campaign's dry loop, and counts only a consortium as a team that will answer", () => {
+    const spent = { usd: 0, inputTokens: 0, outputTokens: 0 };
+    const started = (human: "digest" | "consortium"): HarnessEvent =>
+      ({ type: "run.started", seq: 1, data: { runId: "run_1", config: { horizon: "campaign", human, consortium: { limit: { usd: 0.1 }, narrative: false } } } }) as unknown as HarnessEvent;
+    const turn = (n: number): HarnessEvent[] => [
+      { type: "turn.started", seq: n * 10, data: { turn: n, limit: {}, source: "run", startSpend: spent } } as unknown as HarnessEvent,
+      {
+        type: "turn.ended",
+        seq: n * 10 + 1,
+        data: { runId: "run_1", turn: n, reason: "impasse", detail: "the gate stopped it", breakpoint: { kind: "impasse" }, spent: { turn: spent, run: spent }, minutes: 0, waiting: ["p"] },
+      } as unknown as HarnessEvent,
+    ];
+    const view = (events: HarnessEvent[]): CampaignView =>
+      ({
+        events,
+        finished: false,
+        runUsd: 1,
+        settings: {},
+        p: { problems: () => [], claim: () => undefined, totalSpend: () => ({ usd: 0 }), turns: () => ({ ended: 2 }) },
+      }) as unknown as CampaignView;
+    const digest = view([started("digest"), ...turn(1), ...turn(2)]);
+    assert.equal(waitsForTeam(digest.events), false, "nobody answers a digest campaign's impasse");
+    assert.equal(endOf(digest, { now: 0 })?.reason, "spiral", "two dry turns in a digest campaign end it, as they do a run with no person");
+    assert.equal(waitsForTeam([started("consortium")]), true, "a consortium's impasse is a question for the team");
   });
 
   it("counts the usage-limit turns at the end, and stops after MAX_USAGE_LIMIT_WAITS instead of waiting forever", () => {
