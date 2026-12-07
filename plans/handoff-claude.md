@@ -461,6 +461,25 @@ Coût : zéro (Lean local uniquement). Risque : aucun statut n'a changé ; le fi
 témoin formel à faire certifier, pas une affirmation `refuted`. Si le transport `ULift` est faux,
 le pire est que la preuve ne s'applique pas au but polymorphe, jamais qu'un statut change à tort.
 
+### Note sur les mécanismes de certificat (idée de Kyllian)
+
+Le schéma « témoin + borne + `sSup` » utilisé ici n'est qu'un membre d'une famille. Les mécanismes
+déjà disponibles, souvent dans des projets open source, incluent :
+
+- Lean : `decide`/`native_decide` (`Lean.ofReduceBool`), `omega`, `norm_num`, `linarith`,
+  `polyrith`, `aesop`, `smt`/`lean-smt`, `Plausible` ; `LeanCert` pour l'arithmétique d'intervalles
+  vérifiée ; `#eval`/réflexion pour les calculs finis.
+- Coq/Rocq : `vm_compute`, `native_compute`, `Proof by reflection`, `CoqInterval`, `Flocq`,
+  `CompCert` (certification du compilateur).
+- SMT/SAT : certificats `DRAT`/`LRAT` (`cake_lpr`, `drat-trim`), preuves `cvc5`/`Z3`, `smtcoq`.
+- Isabelle : génération de code + `eval`, certificats SMT, `sledgehammer`.
+- Calcul formel : `LeanCert`, `CoqInterval`, `MetiTarski` (inégalités), `CAD`.
+
+Une bibliothèque de « certificats de calcul fini » pour Seshat pourrait donc se construire par
+briques : énumération `Finset`, decision procedures, arithmétique exacte, certificats SMT/SAT,
+intervalles, et un lemma de soundness par brique. Le schéma `sSup` est la brique « borne + témoin »
+pour les définitions non calculables ; il ne remplace pas les autres, il les complète.
+
 ## 12. Journal des décisions clés
 
 - **IS7** : un nom inconnu ne compte que si un `lean.search` complet prouve son absence ; sinon on
