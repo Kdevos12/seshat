@@ -414,6 +414,53 @@ theorem conjecture58 (hG : G.Connected) :
 
 ---
 
+## 11 bis. Formalisation gratuite : le contre-exemple est prouvé (au niveau `Fin 31`)
+
+Le 2026-12-07, les 10 trous de l'esquisse ont été remplis **sans aucun appel de modèle**. Le
+fichier `plans/conj58-counterexample-formal.lean` compile avec Lean 4.27.0 + Mathlib, **sans
+`sorry`** ; `#print axioms Conj58Sketch.not_conjecture58` ne montre que `propext`,
+`Classical.choice` et `Quot.sound`.
+
+Ce qui a changé par rapport à l'esquisse initiale :
+
+- On n'a **pas** besoin de `largestInducedForestSize = 5` : pour réfuter, il suffit de
+  `largestInducedForestSize ≤ 5` (borne supérieure, prouvée par le découpage clique/cycle), et de
+  `b ≥ 6` (témoin biparti de 6 sommets). Les trous « forêt de 5 » et « borne supérieure de b » ont
+  donc été supprimés, ce qui évite la preuve d'acyclicité du chemin (la partie la plus coûteuse).
+- `b ≥ 6` vient d'un coloriage explicite du graphe induit sur `{1,0,27,28,29,30}` (deux couleurs),
+  vérifié par `decide`.
+- Les six valeurs locales `l(y)=2`, `l(u_i)=1`, `l(x_1)=3`, `l(x_2)=l(x_3)=l(x_4)=2` sont prouvées
+  avec `maximumIndepSet_card_eq_indepNum` : un ensemble indépendant maximum explicite, et une
+  borne supérieure par un argument de clique (ou par le fait que le voisinage est sans arête).
+- `Σ l = 37`, `l_avg = 37/31`, puis
+  `5 < b / l_avg` et `5 < Nat.ceil (b / l_avg)`, donc `¬ (Nat.ceil (b / l_avg) ≤ f)`.
+
+**Ce qui reste pour le certifieur** : le but du banc est
+`¬ (type_of% @WrittenOnTheWallII.GraphConjecture58.conjecture58)`, où `conjecture58` est
+**polymorphe en univers** (`Type*`). Le fichier prouve la négation pour `Fin 31` (univers 0). Deux
+voies :
+
+1. **Transport par `ULift`** : définir `G' : SimpleGraph (ULift.{u,0} (Fin 31))` comme le lift de
+   `G`, montrer que `Connected`, `b`, `l_avg`, `largestInducedForestSize` sont préservés par
+   l'isomorphisme de graphes, puis appliquer la même inégalité. C'est mécanique mais demande des
+   lemmes de transport pour les invariants définis par `sSup`/`Finset`.
+2. **`type_of%`** : essayer directement
+   `example : ¬ (type_of% @WrittenOnTheWallII.GraphConjecture58.conjecture58) := ...` en spécialisant
+   l'hypothèse à `Fin 31`. Chez nous, l'élaboration de `type_of%` sur cette statement polymorphe
+   atteint la limite de `whnf` (même à 1 000 000 de heartbeats) ; le banc le fait dans son propre
+   environnement, donc c'est peut-être un réglage (`maxHeartbeats`, `synthInstance.maxHeartbeats`)
+   ou une différence de version. À essayer avant d'écrire le transport `ULift`.
+
+Fichiers :
+
+- `plans/conj58-counterexample-formal.lean` (versionné) ;
+- `/home/devos/Projects/Seshat/runs/conj58-counterexample-formal.lean` ;
+- `/tmp/opencode/conj58-sketch/Counterexample58.lean`.
+
+Coût : zéro (Lean local uniquement). Risque : aucun statut n'a changé ; le fichier est un
+témoin formel à faire certifier, pas une affirmation `refuted`. Si le transport `ULift` est faux,
+le pire est que la preuve ne s'applique pas au but polymorphe, jamais qu'un statut change à tort.
+
 ## 12. Journal des décisions clés
 
 - **IS7** : un nom inconnu ne compte que si un `lean.search` complet prouve son absence ; sinon on
