@@ -13,12 +13,13 @@ describe("the proportional stop (IS6)", () => {
       responses: () => failing(80),
     });
     assert.equal(run.end.reason, "spiral");
-    assert.match(run.end.detail, /a plateau impasse \(ask: the team is asked\)/);
+    // The helper's campaign is a digest run, which is no team since ceb15a7 (`waitsForTeam`): nobody answers within the loop, so the table stops.
+    assert.match(run.end.detail, /a plateau impasse \(stop_problem\), out of reach at this budget/);
     assert.ok(run.end.usd >= 0.375 - 1e-9 && run.end.usd <= 0.6, `stopped at $${run.end.usd}`);
     assert.equal(ofType(run.events, "campaign.stopped").at(-1)?.data.reason, "spiral");
     const impasses = ofType(run.events, "impasse.detected").filter((e) => e.data.kind === "plateau");
     assert.equal(impasses.length, 1);
-    assert.equal(impasses[0]?.data.action, "ask", "the run has a consortium: the table says ask");
+    assert.equal(impasses[0]?.data.action, "stop_problem", "a digest campaign is not a team: the table says stop_problem");
     assert.match(impasses[0]?.data.evidence[0] ?? "", /did not grow/);
     assert.equal(ofType(run.events, "claim.status_changed").length, 0);
   });
