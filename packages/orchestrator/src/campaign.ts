@@ -164,11 +164,11 @@ export function endOf(view: CampaignView, o: { now: number }): { reason: Campaig
   if (cycles !== undefined) {
     return { reason: "spiral", detail: `the ${cycles.turns} turns of two full cycles of the five modes spent $${cycles.usd.toFixed(4)} and the frontier did not grow: out of reach at this budget, here is what is established` };
   }
-  // IS6: a share of the campaign's dollar cap spent without the frontier growing is a `plateau` impasse, whichever rule comes first.
+  // IS6, when `campaign.plateauShare` sets it: a share of the campaign's dollar cap spent without the frontier growing is a `plateau` impasse, whichever rule comes first.
   const share = effectivePlateauShare(view.runUsd, view.settings.plateauShare);
-  const dry = proportionalPlateau(scores, view.runUsd, share);
+  const dry = share === undefined ? undefined : proportionalPlateau(scores, view.runUsd, share);
   const row = p.problems()[0];
-  if (dry !== undefined && row !== undefined) {
+  if (share !== undefined && dry !== undefined && row !== undefined) {
     const human = waitsForTeam(events);
     const spent = `$${dry.usd.toFixed(4)} (${share * 100}% of the cap of $${dry.capUsd} is $${(share * dry.capUsd).toFixed(4)}) were spent and the frontier did not grow`;
     return {

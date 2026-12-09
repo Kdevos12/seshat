@@ -126,9 +126,10 @@ mode adds is a Lean statement or an evidence need, and only the certifier's kern
   which grew the frontier) ends the campaign `stopped` with the reason `spiral`. Turns, not modes passed over, are counted, so a statement for which few modes apply is
   not stopped early: its modes come round more often within the same ten turns. The older rule (`spiralTurns`, 8) stays for a campaign without modes: it does not count a turn that worked in a mode, which the rule above governs. A mode that grows the frontier starts the count again. The guard reads the journal alone, so a resumed supervisor finds it where it was.
   The second rule of plan change LH6, the same plan revision three times, has nothing to read: there is no plan without the research agent (Tasks 46 to 48). It does not apply.
-- **The proportional stop.** The two rules above count turns, which a small cap cannot afford: eight turns at $0.15 is most of a $1.50 allowance. So the campaign also
-  stops when the dollars spent since the frontier's score last grew (the same score the plateau modes and the spiral detector read, every turn counted, in a mode or not)
-  reach a share of the run's allowance. An explicit `campaign.plateauShare` (a number above 0 and at most 1) is that share. Without one, the effective share is the base
+- **The proportional stop (an option, off by default).** The two rules above count turns, which a small cap cannot afford: eight turns at $0.15 is most of a $1.50 allowance. So a campaign can also
+  stop when the dollars spent since the frontier's score last grew (the same score the plateau modes and the spiral detector read, every turn counted, in a mode or not)
+  reach a share of the run's allowance. It is off unless `campaign.plateauShare` or `--plateau-share` sets it (the owner's choice on 2026-12-09: at the tuned share a cap at or under $2
+  hardly ever reaches it, and the cap, the dry impasse turns, the spiral detector, the older turn rule and the watchdog remain). A number above 0 and at most 1 is that share. `auto` is the base
   quarter raised to 0.3, the gate's own short try (`SHORT_PROBES` 3 x `probeFraction` 0.1), so the stop cannot end a short try before the gate's cap; and for a cap at
   or under $2 it is raised to 0.8, because a small cap's first sessions must build the graph and the definitions before the frontier can grow at all. The first conj58
   campaign is why: a quarter of its $0.56 cap was $0.14, under its own short cap of $0.17, so the proportional stop would have ended the very try the triage had granted.
@@ -246,7 +247,7 @@ The supervisor reads the end from the journal before each turn.
 | `settled` | a claim of the run is `proved` or `refuted` (only the certifier's kernel replay makes it so) and the run has closed | settled |
 | `allowance` | the run's budget is spent | stopped |
 | `until` | the wall-clock end `--until` has come | stopped |
-| `spiral` | `spiralTurns` (8) turns in a row spent money and the frontier's score did not grow, or two full cycles of the plateau modes did, or `plateauShare` (0.25) of the allowance went without growth ([Guards](#guards)) | stopped |
+| `spiral` | `spiralTurns` (8) turns in a row spent money and the frontier's score did not grow, or two full cycles of the plateau modes did, or, when set, `plateauShare` of the allowance went without growth ([Guards](#guards)) | stopped |
 | `ended` | the run finished some other way (an error, Lean unavailable, a provider refusal) | stopped |
 | `aborted` | the supervisor was stopped | stopped |
 

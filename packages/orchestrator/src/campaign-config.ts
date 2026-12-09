@@ -17,8 +17,12 @@ export interface CampaignConfig {
   reflect?: boolean;
   /** Dollars of spend without frontier growth that make a plateau and change the mode (plan change LH5). Default 10% of the allowance. */
   plateauUsd?: number;
-  /** The share of the campaign's dollar cap (the run's allowance) that may be spent without the frontier growing before a `plateau` impasse ends the campaign as `spiral` (IS6). Default 0.25. */
-  plateauShare?: number;
+  /**
+   * The proportional stop (IS6), off unless set: the share of the campaign's dollar cap (the run's allowance) that may be spent without the frontier growing
+   * before a `plateau` impasse ends the campaign as `spiral`. A number in (0, 1] is that share; `"auto"` is the share tuned for the cap
+   * (`effectivePlateauShare`: 0.3, or 0.8 for a cap at or under $2). Absent: no proportional stop; the other guards stay.
+   */
+  plateauShare?: number | "auto";
   /** The preset the campaign began with (`--long`, `CAMPAIGN_PRESETS` in `campaign-start.ts`). Recorded so that a resume knows it; what it set is in the configuration. Absent: none. */
   preset?: CampaignPreset;
 }
@@ -31,7 +35,7 @@ export const CAMPAIGN_KEYS = ["usdPerDay", "until", "spiralTurns", "dossierToken
 
 export const DEFAULT_SPIRAL_TURNS = 8;
 
-/** The base default of `plateauShare`: a quarter of the campaign's dollar cap spent without the frontier growing is a plateau impasse (IS6). */
+/** The base share of `plateauShare: "auto"`: a quarter of the campaign's dollar cap spent without the frontier growing is a plateau impasse (IS6). */
 export const DEFAULT_PLATEAU_SHARE = 0.25;
 
 /**
@@ -47,12 +51,14 @@ export const SMALL_PLATEAU_CAP_USD = 2;
 export const SMALL_PLATEAU_SHARE = 0.8;
 
 /**
- * The share of the cap the proportional stop actually uses. An explicit `plateauShare` wins, whatever the cap. Otherwise the base quarter is raised to
- * `MIN_PLATEAU_SHARE` (so the stop cannot preempt the gate's own short try) and, under `SMALL_PLATEAU_CAP_USD`, to `SMALL_PLATEAU_SHARE`. The first
- * conj58 campaign set no share, and a quarter of its $0.56 cap was $0.14, under its short cap of $0.17: the stop would have ended the try first.
+ * The share of the cap the proportional stop actually uses, or undefined when it is off (no `plateauShare`, the default since 2026-12-09: the owner made
+ * IS6 an option). A number wins, whatever the cap. With `"auto"`, the base quarter is raised to `MIN_PLATEAU_SHARE` (so the stop cannot preempt the gate's
+ * own short try) and, under `SMALL_PLATEAU_CAP_USD`, to `SMALL_PLATEAU_SHARE`. The first conj58 campaign set no share, and a quarter of its $0.56 cap was
+ * $0.14, under its short cap of $0.17: the stop would have ended the try first.
  */
-export function effectivePlateauShare(capUsd: number | undefined, share: number | undefined): number {
-  if (share !== undefined) return share;
+export function effectivePlateauShare(capUsd: number | undefined, share: number | "auto" | undefined): number | undefined {
+  if (share === undefined) return undefined;
+  if (share !== "auto") return share;
   const base = Math.max(DEFAULT_PLATEAU_SHARE, MIN_PLATEAU_SHARE);
   const small = capUsd !== undefined && capUsd > 0 && capUsd <= SMALL_PLATEAU_CAP_USD;
   return small ? Math.max(base, SMALL_PLATEAU_SHARE) : base;
@@ -67,7 +73,7 @@ export const UNBOUNDED_SESSIONS = 1_000_000;
 /** What `RunConfig.campaign` allows. Problems in words; empty: fine. */
 export function campaignConfigProblems(config: unknown): string[] {
   if (config === undefined) return [];
-  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["campaign must be an object: { usdPerDay?: number, until?: string, spiralTurns?: number, dossierTokens?: number, deadEnds?: number, reflect?: boolean, plateauUsd?: number, plateauShare?: number, preset?: \"long\" }"];
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return ["campaign must be an object: { usdPerDay?: number, until?: string, spiralTurns?: number, dossierTokens?: number, deadEnds?: number, reflect?: boolean, plateauUsd?: number, plateauShare?: number | \"auto\", preset?: \"long\" }"];
   const c = config as Record<string, unknown>;
   const problems: string[] = [];
   for (const key of Object.keys(c)) if (!(CAMPAIGN_KEYS as readonly string[]).includes(key)) problems.push(`campaign.${key} is not a setting (${CAMPAIGN_KEYS.join(", ")})`);
@@ -79,7 +85,7 @@ export function campaignConfigProblems(config: unknown): string[] {
   }
   if (c.reflect !== undefined && typeof c.reflect !== "boolean") problems.push(`campaign.reflect must be true or false, got ${String(c.reflect)}`);
   if (c.plateauUsd !== undefined && !(typeof c.plateauUsd === "number" && Number.isFinite(c.plateauUsd) && c.plateauUsd > 0)) problems.push(`campaign.plateauUsd must be a positive number, got ${String(c.plateauUsd)}`);
-  if (c.plateauShare !== undefined && !(typeof c.plateauShare === "number" && Number.isFinite(c.plateauShare) && c.plateauShare > 0 && c.plateauShare <= 1)) problems.push(`campaign.plateauShare must be a number above 0 and at most 1, got ${String(c.plateauShare)}`);
+  if (c.plateauShare !== undefined && c.plateauShare !== "auto" && !(typeof c.plateauShare === "number" && Number.isFinite(c.plateauShare) && c.plateauShare > 0 && c.plateauShare <= 1)) problems.push(`campaign.plateauShare must be a number above 0 and at most 1, or "auto", got ${String(c.plateauShare)}`);
   if (c.preset !== undefined && !(CAMPAIGN_PRESET_NAMES as readonly unknown[]).includes(c.preset)) problems.push(`campaign.preset must be one of ${CAMPAIGN_PRESET_NAMES.join(", ")}, got ${String(c.preset)}`);
   return problems;
 }

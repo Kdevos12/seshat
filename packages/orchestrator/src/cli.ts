@@ -102,7 +102,7 @@ const usage = `usage:
   harness remove NAME [--packs-dir DIR]
   harness report RUN_DIR [--json]
   harness view RUN_DIR [--out FILE]
-  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--long] [--turn-usd X] [the other flags of solve]
+  harness campaign STATEMENT|FILE [--max-usd X] [--usd-per-day X] [--until ISO_TIME] [--no-off-peak] [--spiral-turns N] [--plateau-share X|auto] [--long] [--turn-usd X] [the other flags of solve]
   harness campaign --resume RUN_DIR | --watch RUN_DIR   (take up a campaign whose supervisor ended; the watchdog restarts it with a backoff)
               (a run that continues alone: turns that do not wait, the digest campaign/digest.md after each; documentation/campaign.md)
   harness solve STATEMENT|FILE [--horizon episode] [--human consortium] [--max-usd X] [--model PROVIDER/ID] [--out DIR] [--as NAME] [--yes] [--lean | --prose] [--host HOST]
@@ -1284,11 +1284,15 @@ async function campaignCommand(): Promise<number> {
   const until = values.until;
   if (until !== undefined && Number.isNaN(Date.parse(until))) throw new UsageError(`--until must be an ISO time such as 2026-12-01T00:00:00Z, got ${JSON.stringify(until)}`);
   const spiralTurns = number("spiral-turns", values["spiral-turns"], undefined);
+  const plateauShareFlag = values["plateau-share"];
+  const plateauShare = plateauShareFlag === undefined || plateauShareFlag === "auto" ? plateauShareFlag : number("plateau-share", plateauShareFlag, undefined);
+  if (typeof plateauShare === "number" && !(plateauShare > 0 && plateauShare <= 1)) throw new UsageError(`--plateau-share must be above 0 and at most 1, or auto, got ${plateauShare}`);
   if (values["off-peak"] === true && values["no-off-peak"] === true) throw new UsageError("--off-peak and --no-off-peak cannot both be given");
   return await solve({
     ...(usdPerDay !== undefined ? { usdPerDay } : {}),
     ...(until !== undefined ? { until } : {}),
     ...(spiralTurns !== undefined ? { spiralTurns } : {}),
+    ...(plateauShare !== undefined ? { plateauShare } : {}),
     ...(values.long === true ? { preset: "long" as const } : {}),
     offPeak: values["no-off-peak"] !== true,
   });
@@ -1305,7 +1309,7 @@ function savedResume(dir: string): { checkout: string; bench?: string; host?: st
 
 /** `harness campaign --resume RUN_DIR`: a supervisor that takes up a campaign whose supervisor ended, everything read from the journal. */
 async function campaignResume(directory: string): Promise<number> {
-  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns", "long"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
+  const given = [...RUN_FLAGS, "usd-per-day", "until", "spiral-turns", "plateau-share", "long"].filter((flag) => (values as Record<string, unknown>)[flag] !== undefined);
   if (given.length > 0) throw new UsageError(`--resume continues the campaign as it began, from its journal: ${given.map((flag) => `--${flag}`).join(", ")} cannot be given with it`);
   const dir = resolve(directory);
   if (!existsSync(dir)) throw new InputError(`no directory ${dir}`);
