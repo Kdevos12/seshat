@@ -141,7 +141,7 @@ export interface SessionOptions {
    * sorry"): called after a check whose file has no error and still has `sorry`, with no model call. What closes goes into the session's working file
    * (the next `lean_edit` and the next session start from it) and its text after Lean's own answer. Never a claim's status. Absent: off.
    */
-  sorryBattery?: (submission: Submission, report: ValidationReport, signal?: AbortSignal) => Promise<{ text: string; submission?: Submission } | undefined>;
+  sorryBattery?: (submission: Submission, report: ValidationReport, signal?: AbortSignal) => Promise<{ text: string; submission?: Submission; closed?: number } | undefined>;
   /** The seconds a Lean check of this session may take (`RunConfig.checkTimeoutSec`); absent: the workbench's policy (300). */
   checkTimeoutSec?: number;
   /** How a request whose response a transient error cut is sent again; absent: `REQUEST_RETRY` (documentation/m0-loop.md, "Transient errors"). */
@@ -458,33 +458,20 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
           }
         }
       }
-      if (o.lines?.afterCheck !== undefined) {
-        // A line that fails here ends the session with an error, not the check.
-        try {
-          const stop = await o.lines.afterCheck({
-            index: submissions,
-            submission,
-            ...(strategy !== undefined ? { strategy } : {}),
-            report,
-            ...(result.validationId !== undefined ? { validationId: result.validationId } : {}),
-            accepted: result.accepted,
-          });
-          if (stop?.reason !== undefined) {
-            lineStop = `line:${stop.line}`;
-            lineCause = stop.cause;
-          }
-          else if (stop?.notice !== undefined) lineNotice = stop.notice;
-        } catch (error) {
-          lineFailed(error);
-        }
-      }
-      const appended = o.appendToCheck === undefined || result.accepted || failure !== undefined || lineStop !== undefined ? undefined : await o.appendToCheck(report, signal).catch(() => undefined);
+      // The file and the report the model's check gave, before the battery changes the file: what the lines read.
+      const checkedSubmission = submission;
+      const checkedReport = report;
+      const checkNumber = submissions;
+      // The battery runs before the lines judge the check, so that a line that stops the session does not leave behind the `sorry` the battery
+      // closes with no model call, and so that the lines see what it closed (`SessionCheck.battery`).
       let battery: string | undefined;
+      let batteryClosed = 0;
       let completed = false;
-      if (o.sorryBattery !== undefined && !result.accepted && failure === undefined && lineStop === undefined && limit !== "turn" && !(signal?.aborted ?? false)) {
+      if (o.sorryBattery !== undefined && !result.accepted && failure === undefined && limit !== "turn" && !(signal?.aborted ?? false)) {
         const closed = await o.sorryBattery(submission, report, signal).catch(() => undefined);
         if (closed !== undefined) {
           battery = closed.text;
+          batteryClosed = closed.closed ?? 0;
           if (closed.submission !== undefined) {
             submission = closed.submission;
             // When the battery closed every `sorry`, the completed file is checked here, as a submission of its own, so that a
@@ -503,6 +490,29 @@ export async function runSession(o: SessionOptions): Promise<SessionResult> {
           }
         }
       }
+      if (o.lines?.afterCheck !== undefined) {
+        // A line that fails here ends the session with an error, not the check.
+        try {
+          const stop = await o.lines.afterCheck({
+            index: checkNumber,
+            submission: checkedSubmission,
+            ...(strategy !== undefined ? { strategy } : {}),
+            report: checkedReport,
+            ...(result.validationId !== undefined ? { validationId: result.validationId } : {}),
+            accepted: result.accepted,
+            ...(batteryClosed > 0 ? { battery: { closed: batteryClosed, completed } } : {}),
+          });
+          // A file the battery completed ends the session as a success: a line's stop does not replace that.
+          if (stop?.reason !== undefined && !completed) {
+            lineStop = `line:${stop.line}`;
+            lineCause = stop.cause;
+          }
+          else if (stop?.notice !== undefined) lineNotice = stop.notice;
+        } catch (error) {
+          lineFailed(error);
+        }
+      }
+      const appended = o.appendToCheck === undefined || result.accepted || completed || failure !== undefined || lineStop !== undefined ? undefined : await o.appendToCheck(report, signal).catch(() => undefined);
       // A session that has its work, or ends for another reason, does not oscillate: the rule reads only a check that leaves the session going (IS4).
       const oscillation = state !== undefined && !accepted && !completed && failure === undefined && lineStop === undefined && !(signal?.aborted ?? false) ? oscillationCheck(state) : undefined;
       return {

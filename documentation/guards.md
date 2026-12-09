@@ -168,6 +168,8 @@ skeleton it is not.
 | `strategy_loop` | `repeats` checks in a row have the same strategy label (the one the model declared, else the one computed from the file) and none went further than the best check before them. The first check of a session always goes further than nothing and is not one of the `repeats`, so the earliest stop is at check `repeats` + 1 | `repeats` (3) |
 | `length_growth` | the file's code is `lengthFactor` times its size at the last progress and `lengthMinChars` characters longer, with no subgoal closed | `lengthFactor` (2), `lengthMinChars` (800) |
 
+When the classical battery on the session's `sorry` is on ([classical.md](classical.md#the-battery-on-a-sessions-sorry)), it runs before M6 reads the check, and the `sorry` it closed count as closed subgoals (`afterBattery`: the check's holes less the battery's `closed`, Lean having checked that file with no error); a file the battery completed is never stopped.
+
 They are tried in this order, and the first finding ends the session. Across sessions, `session_loop`
 counts the sessions of one prover whose last check has the same strategy label and whose best check
 went no further than any session of the prover before it (the prover's first session sets the bar and

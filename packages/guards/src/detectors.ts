@@ -118,6 +118,14 @@ export function noticeFor(kind: DetectorKind, evidence: { readonly [key: string]
   }
 }
 
+/**
+ * The state of a check once the classical battery on the session's `sorry` has closed `closed` of them with no model call: Lean checked that
+ * file with no error and that many `sorry` fewer, so they count as closed subgoals. Without a battery, the check's own state.
+ */
+export function afterBattery(state: LeanState, battery: { closed: number } | undefined): LeanState {
+  return battery === undefined || battery.closed <= 0 ? state : { ...state, holes: Math.max(0, state.holes - battery.closed) };
+}
+
 /** A finding, with the notice its evidence gives. */
 function found(kind: DetectorKind, detail: string, evidence: { [key: string]: Json }): Finding {
   return { kind, detail, notice: noticeFor(kind, evidence) as string, evidence };

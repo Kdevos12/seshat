@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LeanState } from "@seshat/memory";
-import { type Observation, ProverWatch, safeName, SessionWatch, StreakCounter } from "../src/index.ts";
+import { afterBattery, type Observation, ProverWatch, safeName, SessionWatch, StreakCounter } from "../src/index.ts";
 
 const at = (depth: number, errors = 1, holes = 0): LeanState => ({ depth, errors, holes });
 
@@ -21,6 +21,20 @@ describe("StreakCounter", () => {
 });
 
 describe("the strategy loop", () => {
+  it("counts the sorry the battery closed with no model call as closed subgoals, so that work it finished is progress", () => {
+    assert.deepEqual(afterBattery(at(6, 0, 4), { closed: 3 }), at(6, 0, 1));
+    assert.deepEqual(afterBattery(at(6, 0, 1), { closed: 5 }), at(6, 0, 0));
+    assert.deepEqual(afterBattery(at(6, 0, 4), undefined), at(6, 0, 4));
+    // Four holes, the battery closes three, and the model closes nothing more in the next two checks: the closed ones are the best state.
+    const found = script(new SessionWatch(), [
+      ["induction", at(6, 0, 2)],
+      ["induction", afterBattery(at(6, 0, 4), { closed: 3 })],
+      ["induction", at(6, 0, 1)],
+      ["induction", at(6, 0, 1)],
+    ]);
+    assert.deepEqual(found.map((f) => f?.kind), [undefined, undefined, undefined, undefined], "the battery's closing is progress, so the row starts again");
+  });
+
   it("never counts a check refused before Lean ran it as progress, even the first (IS5)", () => {
     const watch = new SessionWatch();
     const found = script(watch, [

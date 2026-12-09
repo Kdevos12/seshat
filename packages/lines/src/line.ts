@@ -674,6 +674,12 @@ export interface SessionCheck {
   validationId?: string;
   /** True when this check made the claim a candidate. */
   accepted: boolean;
+  /**
+   * Set when the classical battery on the session's `sorry` (`RunConfig.sorryBattery`) closed some of this check's `sorry` before the lines read
+   * it: how many, Lean having checked the changed file with no error and that many `sorry` fewer, and whether that completed the file (checked
+   * again with none left and accepted). `submission` and `report` stay the model's own check.
+   */
+  battery?: { closed: number; completed: boolean };
 }
 
 /** What the model sent in a `lean_check` call, before it runs. */
