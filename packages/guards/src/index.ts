@@ -10,4 +10,4 @@ export * from "./framing.ts";
 export * from "./m6.ts";
 export * from "./rawerrors.ts";
 export * from "./revisions.ts";
-export { auxDeclarations, codeSize, hasHole, leanComments, leanPassages, normalizeSubmission, type AuxDeclaration, type LeanComment } from "./text.ts";
+export { auxDeclarations, codeSize, hasHole, isBareSorry, leanComments, leanPassages, normalizeSubmission, type AuxDeclaration, type LeanComment } from "./text.ts";

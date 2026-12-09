@@ -96,6 +96,16 @@ export function codeSize(submission: Submission): number {
   return collapseWhitespace(stripLeanComments(submission.aux)).length + collapseWhitespace(stripLeanComments(submission.proof)).length;
 }
 
+/**
+ * Whether a submission proves nothing: an empty AUX region and a PROOF region that is only `sorry` (or `admit`, `exact sorry`), comments and spacing
+ * out. Lean answers it with no error and one hole, which reads as nearly done though it is the target itself, untouched.
+ */
+export function isBareSorry(submission: Submission): boolean {
+  const aux = collapseWhitespace(stripLeanComments(submission.aux)).trim();
+  const proof = collapseWhitespace(stripLeanComments(submission.proof)).trim();
+  return aux === "" && /^(?:sorry|admit|exact sorry|by sorry)$/.test(proof);
+}
+
 /** The keywords that begin a declaration, as opposed to a command or a tactic. */
 export const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(["theorem", "lemma", "def", "abbrev", "instance", "example", "structure", "inductive", "class", "axiom", "opaque"]);
 

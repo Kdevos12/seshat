@@ -157,6 +157,10 @@ makes the claim a candidate is never stopped.
 a deeper failure, or the same depth with fewer errors, or with as many errors and fewer holes
 (a closed subgoal), than the best check of the session so far. A check refused before Lean ran it (the class `refused`) is never
 progress and never the session's best state, even as the session's first check (plan change IS5, [m0-loop.md](m0-loop.md#refused-checks)).
+Nor is a bare `sorry` (`isBareSorry`: an empty AUX region and a PROOF region that is only `sorry`, `admit` or `exact sorry`, comments aside): Lean answers it
+with no error and one hole, a state that only a whole proof beats, so as the best state it made every decomposition into more holes look like a step back
+(in `conj58-refute-4` a session went from a bare `sorry` to four holes, then two, and was stopped at its fourth check). It still counts in the row of checks
+with no progress, so a session that sends only `sorry` is stopped, and it is not the size `length_growth` measures from.
 M6 watches prover sessions only. A hole session's oscillation (plan change IS4, [m0-loop.md](m0-loop.md#oscillation)) is a rule of `runSession` itself, so that
 it runs whether M6 is on or not: it orders checks by errors and then `sorry`, without the depth, and reads a `sorry` count that rises twice in a row as a sign, which in a prover's
 skeleton it is not.

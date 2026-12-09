@@ -144,6 +144,8 @@ export interface Observation {
   failureClass?: string;
   /** True when the check made the claim a candidate: nothing is stopped then. */
   accepted: boolean;
+  /** True when the file proves nothing (`isBareSorry`): its state is never progress and never the session's best, as for a refused check. */
+  bare?: boolean;
   /** An auxiliary lemma that restates the target (M1's `restates_target`) or that the injected predicate finds nearly equivalent. */
   restating?: { name?: string; via: "restates_target" | "predicate" };
 }
@@ -179,10 +181,14 @@ export class SessionWatch {
   observe(o: Observation): Finding | undefined {
     // A check refused before Lean ran it says nothing about the proof: it is never progress, and never the best state (plan change IS5).
     const refused = o.failureClass === "refused";
-    const progressed = !refused && improves(o.state, this.#best);
-    if (!refused) this.#best = betterOf(o.state, this.#best);
+    // A bare `sorry` is no error and one hole, a state only a whole proof would beat: as the best, it would make every decomposition that leaves
+    // more holes look like a step back. It is not progress and not the best (documentation/guards.md, "Drift detectors").
+    const placeholder = refused || o.bare === true;
+    const progressed = !placeholder && improves(o.state, this.#best);
+    if (!placeholder) this.#best = betterOf(o.state, this.#best);
     const count = this.#streak.observe(o.label, progressed);
-    if (progressed || this.#baseline === undefined) this.#baseline = o.size;
+    // Nor is a bare `sorry` the size a file grows from: any real proof is longer than five characters.
+    if (o.bare !== true && (progressed || this.#baseline === undefined)) this.#baseline = o.size;
     if (o.accepted) return undefined;
 
     if (o.failureClass === "statement_changed") {

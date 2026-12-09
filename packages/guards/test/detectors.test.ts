@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LeanState } from "@seshat/memory";
-import { afterBattery, type Observation, ProverWatch, safeName, SessionWatch, StreakCounter } from "../src/index.ts";
+import { afterBattery, isBareSorry, type Observation, ProverWatch, safeName, SessionWatch, StreakCounter } from "../src/index.ts";
 
 const at = (depth: number, errors = 1, holes = 0): LeanState => ({ depth, errors, holes });
 
@@ -21,6 +21,38 @@ describe("StreakCounter", () => {
 });
 
 describe("the strategy loop", () => {
+  it("does not take a bare sorry as the best state, so that a decomposition into more holes is not a step back", () => {
+    assert.equal(isBareSorry({ aux: "", proof: "sorry" }), true);
+    assert.equal(isBareSorry({ aux: "-- plan\n", proof: "  exact sorry -- later" }), true);
+    assert.equal(isBareSorry({ aux: "theorem aux_a : True := by sorry", proof: "sorry" }), false);
+    assert.equal(isBareSorry({ aux: "", proof: "intro n\nsorry" }), false);
+    // conj58-refute-4: a bare sorry first (no error, one hole), then four holes, then two. Before, the bare sorry was the best and the session
+    // was stopped at the fourth check; now four holes set the best and two holes are progress.
+    const watch = new SessionWatch();
+    const found = script(watch, [
+      ["rewriting", at(6, 0, 1), 5, { bare: true }],
+      ["rewriting", at(6, 0, 4), 300],
+      ["rewriting", at(4, 1, 4), 320],
+      ["rewriting", at(6, 0, 2), 320],
+    ]);
+    assert.deepEqual(found.map((f) => f?.kind), [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(watch.best, at(6, 0, 2));
+  });
+
+  it("still stops a session that sends only a bare sorry, and does not measure growth from it", () => {
+    const bare = script(new SessionWatch(), [
+      ["other", at(6, 0, 1), 5, { bare: true }],
+      ["other", at(6, 0, 1), 5, { bare: true }],
+      ["other", at(6, 0, 1), 5, { bare: true }],
+    ]);
+    assert.equal(bare.at(-1)?.kind, "strategy_loop");
+    const grown = script(new SessionWatch(), [
+      ["other", at(6, 0, 1), 5, { bare: true }],
+      ["other", at(6, 0, 3), 1200],
+    ]);
+    assert.deepEqual(grown.map((f) => f?.kind), [undefined, undefined], "a real sketch after a bare sorry is no growth");
+  });
+
   it("counts the sorry the battery closed with no model call as closed subgoals, so that work it finished is progress", () => {
     assert.deepEqual(afterBattery(at(6, 0, 4), { closed: 3 }), at(6, 0, 1));
     assert.deepEqual(afterBattery(at(6, 0, 1), { closed: 5 }), at(6, 0, 0));
