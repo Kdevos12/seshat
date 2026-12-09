@@ -7,8 +7,11 @@ Edges: the clique on {0..26}, the 4-cycle 27-28-29-30-27, and the bridge 0-27.
 Then b = 6, f = 5, l(y) = 2, l(u_i) = 1, l(x_1) = 3, l(x_2) = l(x_3) = l(x_4) = 2,
 so sum l = 37, l_avg = 37/31, ceil(b / l_avg) = ceil(186/37) = 6 > 5 = f.
 
-All of it is checked, at `Fin 31` (universe 0); the bench's universe-polymorphic statement
-needs the counterexample lifted along `ULift`, which is the next step.
+All of it is checked, at `Fin 31` (universe 0). The pinned bench's statement is
+universe-polymorphic (`Type*`); upstream formal-conjectures restated the conjecture in June 2026
+(#4132) as `¬ ∀ (α : Type) ... [DecidableRel G.Adj] (_hG : G.Connected), ...`, which
+`not_conjecture58_upstream_form` below proves directly (checked 2026-12-09 against the pinned
+definitions; upstream's own counterexample has 79 vertices, this one 31).
 -/
 import FormalConjectures.WrittenOnTheWallII.GraphConjecture58
 
@@ -420,5 +423,13 @@ theorem not_conjecture58 :
 
 
 
+
+/-- The conjecture in the form upstream formal-conjectures states it since June 2026 (#4132). -/
+theorem not_conjecture58_upstream_form :
+    ¬ ∀ (α : Type) [Fintype α] [DecidableEq α] [Nontrivial α]
+      (G : SimpleGraph α) [DecidableRel G.Adj] (_hG : G.Connected),
+      Nat.ceil (G.b / G.l_avg) ≤ G.largestInducedForestSize := by
+  intro h
+  exact inequality_fails (h (Fin 31) G connected_G)
 
 end Conj58Sketch

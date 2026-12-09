@@ -27,6 +27,29 @@
 
 ---
 
+## 0 bis. Mise à jour du 2026-12-09 (Claude) — à lire avant le reste
+
+- **conj58 n'est plus un problème ouvert.** formal-conjectures amont l'a réfutée le 2026-06-17
+  (PR #4132, `c5234e6`, contre-exemple de 79 sommets : `K_{3,3}` relié à `K_73` par un sommet,
+  M. Firsching et G. Žužić). Notre banc est épinglé à `bench-v1-lean4.27.0` (mai 2026), d'où le
+  statut `open` local. Les campagnes conj58 testaient donc une **redécouverte**, pas une recherche.
+  `conj58-long-1` avait retrouvé seul la même famille à 79 sommets ; le graphe de 31 sommets de
+  `refute-2` est plus petit que celui de l'amont.
+- **L'énoncé amont est en univers 0** (`¬ ∀ (α : Type) … [DecidableRel G.Adj] (_hG : G.Connected), …`).
+  `Conj58Sketch.not_conjecture58_upstream_form` (ajouté à `plans/conj58-counterexample-formal.lean`)
+  le prouve depuis `Fin 31` ; compilé en Lean 4.27.0 contre les définitions épinglées, axiomes
+  standards seulement. Le transport `ULift` du §11 bis ne sert plus qu'à l'énoncé polymorphe épinglé.
+  Non vérifié : les définitions amont plus récentes (#4061) sous Lean 4.33.1.
+- **Retiré du plan** : dépenser le reliquat (≈ 0,1167 $) sur conj58 ; le « premier vrai test sur un
+  problème ouvert » doit viser un problème que `drift --open` ne liste pas.
+- **Ajouté** : `harness-bench drift --checkout ÉPINGLÉ --upstream RÉCENT [--open] [--index F] [--json]`
+  (documentation/bench.md, « Drift »). Le 2026-12-09 : 260 des 1030 problèmes ouverts au tag ne le
+  sont plus en amont (234 résolus, 25 disparus, 1 `textbook`).
+- Les chemins `/tmp/opencode/...` cités plus bas n'existent plus sur la machine ; les fichiers utiles
+  sont versionnés dans `plans/` et `runs/`.
+
+---
+
 ## 1. Où est quoi
 
 | Élément | Chemin |
