@@ -7,10 +7,12 @@ import { buildIndex, DISCRETE, readIndex, sequencesOf, writeIndex } from "./benc
 import { buildGraded, lakeAdmitter, writeGraded } from "./graded.ts";
 import { convertRows, licenceNote, readCache, closedByStep } from "./ext.ts";
 import { scanCheckout } from "./formal-conjectures.ts";
+import { driftOf } from "./drift.ts";
 
 const usage = `usage:
   harness-bench build --checkout DIR --id BENCH_ID --out FILE [--ams 5,6,8,11,20] [--include-proof-in-file] [--annotations FILE]
   harness-bench stats --checkout DIR
+  harness-bench drift --checkout PINNED_DIR --upstream NEWER_DIR [--index FILE] [--open] [--json]
   harness-bench sequences --index FILE
   harness-bench tags (validate|suggest) --index FILE [--annotations FILE]
   harness-bench graded --fc DIR --putnam DIR --seed S --out FILE [--lean-project DIR] [--size-b 100] [--size-c 70]
@@ -35,6 +37,9 @@ const { positionals, values } = parseArgs({
     "lean-project": { type: "string" },
     "size-b": { type: "string" },
     "size-c": { type: "string" },
+    upstream: { type: "string" },
+    open: { type: "boolean", default: false },
+    json: { type: "boolean", default: false },
   },
 });
 
@@ -105,6 +110,26 @@ function other(): number {
     return 2;
   }
   return 2;
+}
+
+if (command === "drift") {
+  if (!values.checkout || !values.upstream) {
+    console.error("drift needs --checkout PINNED_DIR and --upstream NEWER_DIR");
+    console.error(usage);
+    process.exit(2);
+  }
+  const pinned = scanCheckout(values.checkout).problems.filter((p) => !values.open || p.category === "research open");
+  const only = values.index ? new Set(readIndex(values.index).problems.map((p) => p.id)) : undefined;
+  const drift = driftOf(pinned, scanCheckout(values.upstream).problems, only);
+  if (values.json) console.log(JSON.stringify(drift, null, 1));
+  else {
+    for (const d of drift) {
+      const to = d.kind === "gone" ? "gone" : `${d.upstream}${d.statementChanged ? " (statement changed)" : ""}`;
+      console.log(`${d.id}\t${d.pinned} -> ${to}${d.formalProof ? `\t${d.formalProof.url}` : ""}`);
+    }
+    console.error(`${drift.length} of ${pinned.length} pinned problem(s) changed upstream`);
+  }
+  process.exit(0);
 }
 
 if (!values.checkout || (command !== "build" && command !== "stats")) {
