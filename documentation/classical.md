@@ -465,6 +465,8 @@ With `RunConfig.sorryBattery` (`{ maxSorries?, timeoutSec? }`, off by default; R
 
 When the battery closed every `sorry`, the harness also checks the completed file itself, as a submission of the session (through the workbench, as `lean_check` does), so that a session that would end before the model checks again does not lose it: only that check can make it a candidate, and only the certifier's kernel replay makes the claim `proved`. If Lean accepts it, the session ends there.
 
+The battery runs before the lines read the check (their hook `afterCheck`, [lines.md](lines.md)), so that a line that stops the session (an M6 detector, say) does not leave behind the `sorry` the battery closes: they stay in the session's working file, which the next session starts from. The lines still read the model's own check (its file and Lean's report), with `SessionCheck.battery` (`{ closed, completed }`) saying how many `sorry` the battery closed and whether that completed the file; M6 counts them as closed subgoals ([guards.md](guards.md#drift-detectors)). A file the battery completed and Lean accepted ends the session as `solved` even when a line asked to stop it. Before 2026-12-09 the battery ran after the lines and only when none had stopped the session: in `conj58-refute-4` an M6 stop at a check with a hole whose goal `rfl` closes left that hole to the next session.
+
 ## Tests, and what has not run
 
 `packages/classical/test`: the reader and the router on a table of goals; the router's moves on planted goals and their recall on the 40 labelled statements (`moves.test.ts`); snippet generation; the

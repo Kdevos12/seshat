@@ -29,7 +29,7 @@ export function proposeEdge(memory: MemoryStore, input: EdgeProposal): Edge {
     const claim = memory.claim(id);
     if (claim === undefined) throw new Error(`proposeEdge: unknown claim ${id}`);
     if (claim.kind === "informal") throw new Error(`proposeEdge: claim ${id} is informal, no Lean lemma links it`);
-    return { id, statement: claim.statement };
+    return { id, statement: claim.statement, ...(claim.header !== undefined ? { header: claim.header } : {}) };
   };
   const link = linkFor(input.kind, claimOf(input.from), targets.map(claimOf));
   return memory.addEdge({
@@ -82,9 +82,9 @@ export async function createVariant(memory: MemoryStore, input: VariantInput): P
   const source = memory.claim(input.from);
   if (source === undefined) throw new Error(`createVariant: unknown claim ${input.from}`);
   if (source.kind === "informal") throw new Error(`createVariant: claim ${input.from} is informal; a variant needs a Lean statement`);
-  const statement = input.statement ?? (input.relation === "negation" ? negationStatement(source.statement) : undefined);
-  if (statement === undefined) throw new Error(`createVariant: a ${input.relation} needs its statement`);
   const header = input.header ?? source.header;
+  const statement = input.statement ?? (input.relation === "negation" ? negationStatement(source.statement, header) : undefined);
+  if (statement === undefined) throw new Error(`createVariant: a ${input.relation} needs its statement`);
   const ensured = await memory.ensureClaim({
     statement,
     origin: input.origin ?? memory.actor,

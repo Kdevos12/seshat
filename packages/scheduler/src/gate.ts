@@ -1,4 +1,4 @@
-import { GATE_SITES } from "@seshat/core";
+import { GATE_SITES, type ImpasseAction, type ImpasseKind } from "@seshat/core";
 
 /**
  * The budget gate's rule (documentation/scheduler.md, "The budget gate"; PB1 and PB2 of `plans/plan-change-proportional-budgets.md`).
@@ -207,4 +207,38 @@ export function widenRule(query: GateQuery, state: GateState, settings: Resolved
     return { verdict: { ...base, action: "skip", by: "progress", exploration: false, reason: "the probe made no Lean progress: the problem does not widen" } };
   }
   return formula({ ...query, progress: true }, state, settings);
+}
+
+/**
+ * The impasse policy (plan change IS0, documentation/scheduler.md, "Impasses"): the one table that says what a problem's work does when a detector
+ * reports evidence that its path is dead. Detectors only report; this table decides; the orchestrator journals the answer (`impasse.detected`) and
+ * the site that detected it takes the action. `ask` replaces the action under consortium human mode, for the kinds that would end a problem's work
+ * (`consortium`): the team says. An `ask` in a run without a person is a warning in the report and the digest, and the work goes on. No action
+ * changes a claim's status: a status changes only through `validate`.
+ */
+export const IMPASSE_POLICY: Readonly<Record<ImpasseKind, { action: ImpasseAction; consortium?: "ask" }>> = {
+  // The target is false (an accepted informal disproof whose twin Lean linked): the work turns to the negation (IS1).
+  false_target: { action: "redirect" },
+  // The verifier passed a text after `wrong` verdicts of its own: the acceptance is drafted again, one more independent verifier pass of the same text (IS2).
+  self_check: { action: "redraft" },
+  // A hole restates the theorem or is too large: it goes to the local redraft, never to a session (IS3).
+  ill_posed_hole: { action: "redraft" },
+  // A session's errors do not fall, or its `sorry` count rises: it ends early (IS4).
+  oscillation: { action: "stop_session" },
+  // Checks refused again after the rule was quoted: the session ends (IS5).
+  refused_checks: { action: "stop_session" },
+  // No Lean progress for a share of the cap: the problem's work stops, or, with a team, the team says (IS6).
+  plateau: { action: "stop_problem", consortium: "ask" },
+  // The same missing name in three sessions, with no search hit: the problem stops spending on provers, or, with a team, the team says (IS7).
+  missing_library: { action: "stop_problem", consortium: "ask" },
+  // The model's `launch` overrode the rule twice without Lean progress: the next override is refused (IS8).
+  gate_override: { action: "stop_session" },
+  // The formal statement may not say what was meant: the team is asked; a run without a person lists it as a warning (IS9). It never stops a signed statement.
+  fidelity: { action: "ask" },
+};
+
+/** The action of an impasse: the table's, or `ask` under consortium human mode where the table says so. */
+export function impasseAction(kind: ImpasseKind, o: { human?: boolean } = {}): ImpasseAction {
+  const row = IMPASSE_POLICY[kind];
+  return o.human === true && row.consortium !== undefined ? row.consortium : row.action;
 }

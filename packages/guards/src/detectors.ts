@@ -118,6 +118,14 @@ export function noticeFor(kind: DetectorKind, evidence: { readonly [key: string]
   }
 }
 
+/**
+ * The state of a check once the classical battery on the session's `sorry` has closed `closed` of them with no model call: Lean checked that
+ * file with no error and that many `sorry` fewer, so they count as closed subgoals. Without a battery, the check's own state.
+ */
+export function afterBattery(state: LeanState, battery: { closed: number } | undefined): LeanState {
+  return battery === undefined || battery.closed <= 0 ? state : { ...state, holes: Math.max(0, state.holes - battery.closed) };
+}
+
 /** A finding, with the notice its evidence gives. */
 function found(kind: DetectorKind, detail: string, evidence: { [key: string]: Json }): Finding {
   return { kind, detail, notice: noticeFor(kind, evidence) as string, evidence };
@@ -136,6 +144,8 @@ export interface Observation {
   failureClass?: string;
   /** True when the check made the claim a candidate: nothing is stopped then. */
   accepted: boolean;
+  /** True when the file proves nothing (`isBareSorry`): its state is never progress and never the session's best, as for a refused check. */
+  bare?: boolean;
   /** An auxiliary lemma that restates the target (M1's `restates_target`) or that the injected predicate finds nearly equivalent. */
   restating?: { name?: string; via: "restates_target" | "predicate" };
 }
@@ -151,7 +161,7 @@ function lemma(name: string | undefined): string {
  * session. They are checked in this order: a proved statement that is not the target, an auxiliary
  * lemma that restates it, the same strategy over and over without Lean progress, a file that grows
  * without a closed subgoal. Lean progress is `improves` of `@seshat/memory`: deeper, or fewer
- * errors, or fewer holes than the best check of the session so far.
+ * errors, or fewer holes than the best check of the session so far; a check refused before Lean ran it is none.
  */
 export class SessionWatch {
   readonly #options: WatchOptions;
@@ -169,10 +179,16 @@ export class SessionWatch {
   }
 
   observe(o: Observation): Finding | undefined {
-    const progressed = improves(o.state, this.#best);
-    this.#best = betterOf(o.state, this.#best);
+    // A check refused before Lean ran it says nothing about the proof: it is never progress, and never the best state (plan change IS5).
+    const refused = o.failureClass === "refused";
+    // A bare `sorry` is no error and one hole, a state only a whole proof would beat: as the best, it would make every decomposition that leaves
+    // more holes look like a step back. It is not progress and not the best (documentation/guards.md, "Drift detectors").
+    const placeholder = refused || o.bare === true;
+    const progressed = !placeholder && improves(o.state, this.#best);
+    if (!placeholder) this.#best = betterOf(o.state, this.#best);
     const count = this.#streak.observe(o.label, progressed);
-    if (progressed || this.#baseline === undefined) this.#baseline = o.size;
+    // Nor is a bare `sorry` the size a file grows from: any real proof is longer than five characters.
+    if (o.bare !== true && (progressed || this.#baseline === undefined)) this.#baseline = o.size;
     if (o.accepted) return undefined;
 
     if (o.failureClass === "statement_changed") {
@@ -186,7 +202,8 @@ export class SessionWatch {
       });
     }
     if (count >= this.#options.repeats) {
-      const best = this.#best as LeanState;
+      // A session whose checks were all refused has no best state: the refused one stands for it.
+      const best = this.#best ?? o.state;
       return found("strategy_loop", `${count} checks in a row with the strategy ${o.label}, and Lean got no further`, {
         check: o.index,
         strategy: o.label,

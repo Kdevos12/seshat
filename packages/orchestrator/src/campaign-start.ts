@@ -22,14 +22,14 @@ export const CAMPAIGN_PRESETS: Readonly<Record<CampaignPreset, Readonly<Partial<
 
 /** What `harness campaign` gives a run on top of the defaults set: the axes, cold restarts on the geometric schedule, the frontier shown, and the pacing. */
 export function campaignBase(c: CampaignConfig): Partial<RunConfig> {
-  const { usdPerDay, until, spiralTurns, preset } = c;
+  const { usdPerDay, until, spiralTurns, plateauShare, preset } = c;
   return {
     horizon: "campaign",
     human: "digest",
     restarts: { schedule: "geometric" },
     frontier: { show: true },
     ...(preset !== undefined ? CAMPAIGN_PRESETS[preset] : {}),
-    campaign: { ...(usdPerDay !== undefined ? { usdPerDay } : {}), ...(until !== undefined ? { until } : {}), ...(spiralTurns !== undefined ? { spiralTurns } : {}), ...(preset !== undefined ? { preset } : {}) },
+    campaign: { ...(usdPerDay !== undefined ? { usdPerDay } : {}), ...(until !== undefined ? { until } : {}), ...(spiralTurns !== undefined ? { spiralTurns } : {}), ...(plateauShare !== undefined ? { plateauShare } : {}), ...(preset !== undefined ? { preset } : {}) },
   };
 }
 

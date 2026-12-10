@@ -105,3 +105,23 @@ export function renderGateReport(g: GateReport): string[] {
     "",
   ];
 }
+
+/** One impasse of a run, as the report and the campaign digest list it (plan change IS0, documentation/scheduler.md, "Impasses"). */
+export interface ImpasseLine {
+  problemId: string;
+  claimId?: string;
+  kind: string;
+  action: string;
+  evidence: string[];
+}
+
+/** The impasses a journal holds, in order. */
+export function impasseLines(events: readonly HarnessEvent[]): ImpasseLine[] {
+  return events.flatMap((e) => (e.type === "impasse.detected" ? [{ ...e.data, evidence: [...e.data.evidence] }] : []));
+}
+
+/** The impasses as lines of text, at most `most` of them: the problem, the kind, the action taken, the first line of evidence. */
+export function renderImpasses(lines: readonly ImpasseLine[], most = 8): string[] {
+  const shown = lines.slice(0, most).map((i) => `- ${i.problemId}: ${i.kind}${i.claimId !== undefined ? ` on claim ${i.claimId}` : ""}, ${i.action === "ask" ? "the team is asked (a warning when no person is on the run)" : `action ${i.action}`} (${i.evidence[0] ?? ""}${i.evidence.length > 1 ? `; and ${i.evidence.length - 1} more` : ""})`);
+  return lines.length > most ? [...shown, `- and ${lines.length - most} more`] : shown;
+}

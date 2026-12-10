@@ -123,14 +123,40 @@ induction n with
     assert.equal(round1?.healthy, true);
   });
 
-  it("sends a draft whose first step is the theorem itself to the first refinement round (run 7, VL1)", { timeout: 60000 }, async () => {
+  it("drafts once more a draft whose first step is the theorem itself, and sends a second such draft to the first refinement round (run 7, VL1; IS3)", { timeout: 60000 }, async () => {
     const proof = "-- step 1: the theorem\nhave h_1 :  n + 0  = n := by sorry\nexact h_1";
-    const { events, faux } = await run([...informal, draftOf(proof), answer(BP_AUX, BP_PROOF), check("exact bad"), say("Notes.")]);
+    const prompts: string[] = [];
+    const asked = (text: string) => ((c: Context) => { prompts.push(sessionPromptOf(c)); return draftOf(text); }) as never;
+    const { events, faux } = await run([...informal, asked(proof), asked(proof), answer(BP_AUX, BP_PROOF), check("exact bad"), say("Notes.")]);
     assert.equal(faux.getPendingResponseCount(), 0);
-    const [draft, round1] = nodes(events, "m12_sketch");
-    assert.equal(draft?.healthy, false);
+    const [draft, again, round1, ...more] = nodes(events, "m12_sketch");
+    assert.equal(more.length, 0);
+    assert.deepEqual([draft?.healthy, draft?.failureClass, draft?.again], [false, "restates_target", undefined]);
     assert.match(String(draft?.problem), /leaves the theorem itself as its step h_1/);
+    assert.deepEqual(draft?.illPosed, [{ name: "h_1", reason: "it states the target again" }]);
+    // The ill-posed result is drafted once more, told why; the second one is final, and the refinement round revises it as before.
+    assert.deepEqual([again?.healthy, again?.again, again?.attemptId], [false, true, "planner_draft_again"]);
+    assert.doesNotMatch(prompts[0] ?? "", /An earlier draft of this theorem was refused/);
+    assert.match(prompts[1] ?? "", /An earlier draft of this theorem was refused: the draft leaves the theorem itself as its step h_1/);
     assert.equal(round1?.round, 1);
+    assert.equal(round1?.refinedFrom, again?.nodeId);
+    // One impasse on the target, journaled once; it sets no status.
+    const target = ofType(events, "problem.registered")[0]?.data.claimId;
+    const impasses = ofType(events, "impasse.detected").filter((e) => e.data.kind === "ill_posed_hole");
+    assert.deepEqual(impasses.map((e) => [e.data.claimId, e.data.action]), [[target, "redraft"]]);
+    assert.match(impasses[0]?.data.evidence.join("; ") ?? "", /h_1: it states the target again; a hole of planner_draft; the draft is refused: it is drafted once more/);
+    assert.equal(ofType(events, "claim.status_changed").some((e) => e.data.claimId === target), false);
+  });
+
+  it("registers the draft made once more when it is a blueprint: the ill-posed first draft never had a session (IS3)", { timeout: 60000 }, async () => {
+    const proof = "-- step 1: the theorem\nhave h_1 :  n + 0  = n := by sorry\nexact h_1";
+    const { events, faux } = await run([...informal, draftOf(proof), draftOf(FOUR), check("exact bad"), say("Notes.")]);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const [draft, again, ...more] = nodes(events, "m12_sketch");
+    assert.equal(more.length, 0, "no refinement round: the second draft is a blueprint");
+    assert.deepEqual([draft?.healthy, draft?.registered, (draft?.holes as string[]).length], [false, true, 0]);
+    assert.deepEqual([again?.healthy, again?.registered, again?.again, again?.names], [true, true, true, ["aux_h_1", "aux_h_3", "aux_h_4"]]);
+    assert.equal(planned(events).length, 2);
   });
 
   it("keeps a draft whose last step restates the theorem after other steps: it combines them, which it has as hypotheses", { timeout: 60000 }, async () => {
@@ -618,5 +644,58 @@ exact main_ok`;
     assert.match(prompts[0] ?? "", /Draft prompt draft-1\. /);
     assert.doesNotMatch(prompts[0] ?? "", /DEFS/);
     assert.equal(nodes(events, "m12_sketch")[0]?.healthy, true);
+  });
+});
+
+/** The local redraft of `aux_h_4` when it is ill-posed (IS3): one step, which the lifter makes a hole that carries aux_h_4's four hypotheses again. */
+const REDRAFT_H4 = "-- step 1: zero on the right\nhave s_1 : n + 0 = n := by sorry\nexact main_ok";
+
+describe("an ill-posed hole is screened at the lift (IS3)", () => {
+  it("gives a hole with too many hypotheses no session: an impasse sends it to its local redraft at once, and an ill-posed hole of that redraft is not redrafted again", { timeout: 60000 }, async () => {
+    const { events, faux } = await run([...informal, draftOf(FOUR), draftOf(REDRAFT_H4), check("exact hole_ok"), check("exact bad")], {}, { maxInnerTasks: 8, illPosedHypotheses: 4 });
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const [draft, sub, ...more] = nodes(events, "m12_sketch");
+    assert.equal(more.length, 0);
+    // The screen at the lift: aux_h_4 carries the theorem's variable and the three earlier steps, four hypotheses. The draft is a blueprint all the same.
+    assert.deepEqual([draft?.healthy, draft?.registered, draft?.names, draft?.illPosed], [true, true, ["aux_h_1", "aux_h_3", "aux_h_4"], [{ name: "aux_h_4", reason: "it has 4 hypotheses (at least 4)" }]]);
+    const h4 = claimOf(events, "aux_h_4")?.claimId;
+    // Its local redraft comes at once, before any session (DP7), and is a second result: its own ill-posed hole gets no redraft and no session.
+    assert.deepEqual([sub?.redraftOf, sub?.again, sub?.healthy, sub?.registered], [h4, true, true, true]);
+    assert.deepEqual(sub?.illPosed, [{ name: "aux_s_1", reason: "it has 4 hypotheses (at least 4)" }]);
+    const s1 = (sub?.holes as string[])[0];
+    assert.deepEqual(planned(events).map((m) => m.data.outcome), ["ok", "ok"], "the draft and one redraft, no more");
+    const impasses = ofType(events, "impasse.detected").filter((e) => e.data.kind === "ill_posed_hole");
+    assert.deepEqual(impasses.map((e) => [e.data.claimId, e.data.action]), [[h4, "redraft"], [s1, "redraft"]]);
+    assert.match(impasses[0]?.data.evidence.join("; ") ?? "", /^aux_h_4: it has 4 hypotheses \(at least 4\); a hole of planner_draft; no session: it goes to its local redraft$/);
+    assert.match(impasses[1]?.data.evidence.join("; ") ?? "", /no session and no redraft \(it is a hole of a second result, which is not redrafted again\): it counts as failed/);
+    // Only the holes the screen passed get tasks and sessions.
+    const tasked = ofType(events, "task.created").map((e) => e.data.claimId);
+    assert.ok(!tasked.includes(h4) && !tasked.includes(s1));
+    assert.ok(tasked.includes(claimOf(events, "aux_h_1")?.claimId) && tasked.includes(claimOf(events, "aux_h_3")?.claimId));
+    assert.ok(nodes(events, "m12_session").every((n) => n.claimId !== h4 && n.claimId !== s1));
+    // An impasse sets no status.
+    assert.equal(ofType(events, "claim.status_changed").some((e) => e.data.claimId === h4 || e.data.claimId === s1), false);
+  });
+
+  it("is a screen of the lift only: with the thresholds off, or under them, the draft and its sessions are what they were", { timeout: 60000 }, async () => {
+    for (const options of [{ illPosedHypotheses: 0, illPosedChars: 0 }, {}]) {
+      const { events, faux } = await run([...informal, draftOf(FOUR), check("exact bad"), say("Notes.")], {}, options);
+      assert.equal(faux.getPendingResponseCount(), 0);
+      const [draft, ...more] = nodes(events, "m12_sketch");
+      assert.equal(more.length, 0);
+      assert.deepEqual([draft?.healthy, draft?.illPosed], [true, undefined]);
+      assert.equal(ofType(events, "impasse.detected").length, 0);
+      assert.equal(planned(events).length, 1);
+    }
+  });
+
+  it("measures a statement's characters too, and a hole that may not be redrafted counts as failed for the refinement round", { timeout: 60000 }, async () => {
+    // depth 0: no local redraft, so the long hole is held with no session, and the refinement round revises the blueprint (case b).
+    const { events, faux } = await run([...informal, draftOf(FOUR), say("I cannot do this."), say("I cannot do this."), answer(BP_AUX, BP_PROOF), check("exact bad"), say("Notes.")], { longProof: { depth: 0 } }, { maxInnerTasks: 8, illPosedChars: 60 });
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const [draft, round1] = nodes(events, "m12_sketch");
+    assert.deepEqual(draft?.illPosed, [{ name: "aux_h_4", reason: "its statement has 77 characters (at least 60)" }]);
+    assert.match(ofType(events, "impasse.detected")[0]?.data.evidence.at(-1) ?? "", /no session and no redraft \(the local redraft \(DP7\) is off\): it counts as failed/);
+    assert.deepEqual([round1?.round, round1?.refinedFrom], [1, draft?.nodeId]);
   });
 });

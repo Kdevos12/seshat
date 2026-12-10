@@ -83,6 +83,9 @@ function signatureOf(text: string): string {
 /** What a search answered: unverified names, best first, and whether every backend that was to be asked answered (else the answer is not kept). */
 export type SearchAnswer = { names: readonly string[]; complete: boolean } | undefined;
 
+/** What one search answered for a query: its names, and whether every backend that was to be asked answered. */
+type NamesAnswer = { names: readonly string[]; complete: boolean };
+
 export interface PushOptions {
   /** The search; undefined when no backend answered at all. */
   search: (request: { query: string; kind: QueryKind; limit: number }, signal?: AbortSignal) => Promise<SearchAnswer>;
@@ -115,12 +118,23 @@ export class LeanSearchPush {
   readonly #known = new Map<string, Map<string, string | null>>();
   /** (kind, query) -> the names a complete search answered, for the run: a query is sent once, and a failure is not kept. */
   readonly #searched = new Map<string, readonly string[]>();
+  /** query -> whether a complete search, verified by Lean, gave a declaration for it; absent: never asked, or Lean could not answer (IS7). */
+  readonly #hits = new Map<string, boolean>();
   readonly #masked: PushOptions["masked"];
 
   constructor(options: PushOptions) {
     this.#search = options.search;
     this.#checker = options.checker;
     this.#masked = options.masked;
+  }
+
+  /**
+   * Whether the run's search found a declaration for `name` (`true`), proved that this environment has none (`false`), or could not say
+   * (`undefined`: no answer, a backend left out, or no query). Plan change IS7 reads it: three sessions with an unknown name and no hit
+   * are a `missing_library` impasse. A name in view still counts as found: the hit is remembered for the run, not for a session.
+   */
+  hit(name: string): boolean | undefined {
+    return this.#hits.get(name);
   }
 
   /** The hook of one session: it keeps what the session was shown, so that a name in view is not shown again until its answer is masked. */
@@ -139,35 +153,47 @@ export class LeanSearchPush {
       const at = session.shown.get(name);
       return at !== undefined && !(this.#masked?.(at, session.checks) ?? false);
     };
-    const found = await Promise.all(
-      queries.map(async (q) => {
+    const answers = await Promise.all(
+      queries.map(async (q): Promise<NamesAnswer> => {
         try {
-          return (await this.#names(q, signal)).filter((name) => isDeclarationName(name) && !inView(name)).slice(0, MAX_HITS);
+          return await this.#names(q, signal);
         } catch {
-          return [];
+          return { names: [], complete: false };
         }
       }),
     );
+    const found = answers.map((answer) => answer.names.filter((name) => isDeclarationName(name) && !inView(name)).slice(0, MAX_HITS));
     const candidates = [...new Set(found.flat())];
-    if (candidates.length === 0) return undefined;
     const header = headerOf(report.checked);
     const known = this.#known.get(header) ?? new Map<string, string | null>();
     this.#known.set(header, known);
-    const unknown = candidates.filter((name) => !known.has(name));
-    if (unknown.length > 0 && !(await this.#verify(unknown, header, known, signal))) return undefined;
+    let verified = true;
+    if (candidates.length > 0) {
+      const unknown = candidates.filter((name) => !known.has(name));
+      if (unknown.length > 0) verified = await this.#verify(unknown, header, known, signal);
+      if (!verified) return undefined;
+    }
+    // A name query has a hit when a complete search's candidates include a declaration Lean printed for this environment. The view only hides a
+    // name from the session; it is still a hit for the run (IS7), so this reads the unfiltered answer.
+    for (const [k, q] of queries.entries()) {
+      const answer = answers[k];
+      if (q.kind !== "name" || answer === undefined || !answer.complete) continue;
+      this.#hits.set(q.query, answer.names.filter((name) => isDeclarationName(name)).some((name) => typeof known.get(name) === "string"));
+    }
+    if (candidates.length === 0) return undefined;
     const rendered = render(queries, found, known);
     for (const name of rendered.names) session.shown.set(name, session.checks);
     return rendered.text;
   }
 
-  async #names(query: SearchQuery, signal?: AbortSignal): Promise<readonly string[]> {
+  async #names(query: SearchQuery, signal?: AbortSignal): Promise<NamesAnswer> {
     const key = `${query.kind}\u0000${query.query}`;
     const kept = this.#searched.get(key);
-    if (kept !== undefined) return kept;
+    if (kept !== undefined) return { names: kept, complete: true };
     const answer = await this.#search({ query: query.query, kind: query.kind, limit: MAX_HITS }, signal);
-    if (answer === undefined) return [];
+    if (answer === undefined) return { names: [], complete: false };
     if (answer.complete) this.#searched.set(key, answer.names);
-    return answer.names;
+    return answer;
   }
 
   /** One Lean call for all the names; false when Lean could not answer, in which case nothing is kept. */

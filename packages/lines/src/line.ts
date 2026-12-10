@@ -1,6 +1,8 @@
 import type {
   AttemptOutcome,
   ClaimStatus,
+  ImpasseAction,
+  ImpasseKind,
   Json,
   ProblemOutcome,
   RouteAction,
@@ -366,6 +368,21 @@ export interface ProblemContext {
    * hole session's is; its text is quoted data. Only M12 gets it, and only under `longProof`. Absent: off, and M12 does what it did.
    */
   externalHole?: ExternalHole;
+  /**
+   * Reports an impasse (plan change IS0, documentation/scheduler.md, "Impasses"): evidence that a path of the problem's work is dead. The orchestrator journals
+   * it once per occurrence (`impasse.detected`; `occurrence`, a line of the evidence, tells apart the impasses of one kind that repeat on one claim) and returns
+   * the action the policy table gives it, the one already recorded when the journal holds the occurrence. It changes no claim. Absent in a context an older
+   * caller builds: the line takes the table's action and nothing is journaled.
+   */
+  impasse?: (report: LineImpasse) => ImpasseAction;
+}
+
+/** What a line reports of an impasse (`ProblemContext.impasse`): the claim it is about when it is one, its kind and what was seen. */
+export interface LineImpasse {
+  claimId?: string;
+  kind: ImpasseKind;
+  evidence: readonly string[];
+  occurrence?: string;
 }
 
 /** The external coding agent as M12 sees it (plan change EA3). */
@@ -432,6 +449,11 @@ export interface HoleSessionRequest {
    * `deeper` model and settings serve depth 1 or more (plan change MM1), and the session's `model_call.finished` events record it when it is 1 or more.
    */
   depth?: number;
+  /**
+   * The session follows one whose checks oscillated (plan change IS4): it gets a heuristic card of the run's bank for the hole's statement, none of `avoid`
+   * (the cards earlier sessions on the hole had), after the prompt; no card when none is left. The id is in `HoleSessionResult.card`. Absent: no card.
+   */
+  card?: { avoid: readonly string[] };
 }
 
 /** What a hole session says through its `hole_verdict` tool. The verdict is the model's claim; nothing here is a status. */
@@ -463,6 +485,13 @@ export interface HoleSessionResult {
    * the work (plan change VL3); it is no status.
    */
   progress?: { first: number; last: number };
+  /**
+   * The session ended as `oscillation` (plan change IS4): its best checked state among the checks Lean answered, fewest errors then fewest `sorry`, with
+   * the regions of that check. The next session on the hole starts from it. Absent otherwise.
+   */
+  best?: { submission: Submission; errors: number; sorries: number };
+  /** The heuristic card the session was given (`HoleSessionRequest.card`), by id. Absent: none. */
+  card?: string;
 }
 
 export interface HolePreflightRequest {
@@ -645,6 +674,12 @@ export interface SessionCheck {
   validationId?: string;
   /** True when this check made the claim a candidate. */
   accepted: boolean;
+  /**
+   * Set when the classical battery on the session's `sorry` (`RunConfig.sorryBattery`) closed some of this check's `sorry` before the lines read
+   * it: how many, Lean having checked the changed file with no error and that many `sorry` fewer, and whether that completed the file (checked
+   * again with none left and accepted). `submission` and `report` stay the model's own check.
+   */
+  battery?: { closed: number; completed: boolean };
 }
 
 /** What the model sent in a `lean_check` call, before it runs. */

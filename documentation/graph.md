@@ -53,8 +53,12 @@ const labels = new Atms(state).refresh();                      // proved-modulo 
 `createVariant(memory, {from, relation, statement?, header?, gloss?, domain?, origin?, attemptId?,
 note?})` states the variant with `ensureClaim` (so a statement the memory has is that claim, and the
 variant's `parentId` is the claim it comes from) and adds the edge with `proposeEdge`, as
-`proposed`. A negation may leave out its statement: it is `: ¬ (∀ binders, type)`, the claim's
-statement as one proposition. The variant is read under the claim's header unless one is given.
+`proposed`. A negation may leave out its statement: it is `: ¬ (∀ section, binders, type)`, the
+claim's statement as one proposition. The claim's header may declare section variables with
+`variable` (`{α : Type*} [Fintype α] (G : SimpleGraph α)`); they go **inside** the negation, because
+the negation is of the whole statement, and the variant is read under the claim's header unless one
+is given (`∀ G, ¬ P` would be a stronger, different statement). The variant's own statement binds
+them explicitly; the header may keep the `variable` command, whose binders the statement shadows.
 
 | Relation | Edge | Link lemma |
 |---|---|---|
@@ -73,12 +77,18 @@ proposition `(∀ binders, type)`):
 | `implies`, `strengthens` | `F → T` |
 | `special_case_of`, `instance_of` | `T → F` (the general statement implies the special one) |
 | `equiv` | `F ↔ T` |
-| `negation_of` | `F ↔ ¬ T` |
+| `negation_of` | `F ↔ ¬ T`; when `F` is that negation, `let Q := T; ¬Q ↔ ¬Q` |
 | `decomposes_into` | `T1 → ... → Tn → F` (the parts imply the whole) |
 | `refuted_by` | `T → ¬ F` (the counterexample refutes the claim) |
 
 `uses`, `derived_from` and `cites` have no lemma and do not propagate. An edge between the same
 claims and of the same kind is added once. Informal claims have no variants and no lemmas.
+
+When `F` is exactly the negation the graph writes for `T`, the `negation_of` lemma is stated as
+`let Q := T; ¬Q ↔ ¬Q`: writing the universe-polymorphic proposition twice would give the two sides
+different universe metavariables, which `Iff.rfl` cannot identify. The `let` pins one, and
+`Q` unfolds to `T` for the composition rules. A `negation_of` edge proposed between statements that
+are not that pair keeps the plain `F ↔ ¬ T` shape, and Lean checks it as it stands.
 
 `checkEdge({memory, validate, header?, closers?, propose?, attemptId?, log?}, edgeId)` makes an edge
 `lean_checked`: it states the lemma as a claim of its own, submits proofs of it through `validate`,
@@ -239,7 +249,9 @@ a seed or not, does judge it.
 
 A claim and its negation are a twin: `createTwin({memory, validate, header?, ...}, claimId)` creates
 the negation as a variant, adds the `negation_of` edge, and checks it (`Iff.rfl` closes the standard
-negation). Proving the negation refutes the claim and proving the claim refutes the negation
+negation, written as a `let` so its universes are shared). The negation is of the whole statement,
+section variables included: `¬ ∀ α inst G, ...`, not `∀ α inst G, ¬ ...`. Proving the negation
+refutes the claim and proving the claim refutes the negation
 (`negation_of/proved` and `negation_of/proved-back`), so once the edge is `lean_checked` the graph
 decides one side from the other.
 
@@ -257,6 +269,24 @@ decides one side from the other.
   no proof) are exported.
 
 The proof side is the provers' own work; the twin only adds the other side.
+
+The twin is also made outside the line, by the run, when the informal step accepts a **disproof** of the problem's claim
+([informal.md](informal.md#a-disproof-the-work-turns-to-the-negation)): the same `createTwin`, recorded the same way
+(`recordTwinWork`, a `twin_work` node of the problem), so that M2, when the run has it, takes that twin up in `beforeProvers`
+(it reads the problem's `twin_work` node in a fresh run as in a resumed one) instead of making a second one. `disproofTwin`
+(`twin.ts`) is the detector's rule: the twin of an accepted disproof whose edge Lean checked makes the run report a
+`false_target` impasse ([scheduler.md](scheduler.md#impasses)), and `redirectedTwin` reads that impasse's `redirect` for the
+claim M12's blueprints decompose. `twinWorkOf`, `informalDisproof` and the `TwinWork` shape are in `twin.ts` too.
+
+**An unchecked edge is checked again.** A twin whose `negation_of` check failed once (Lean could not be reached, say) would
+stay unchecked for good: it propagates nothing and redirects nothing. `recheckTwin` (`twin.ts`) checks the edge again with the
+same `checkEdge` wherever the twin is read again with its edge unchecked: the run's false-target detector at each problem start
+(a resumed run, a consortium or campaign turn) and M2's `begin`, for the disproof's twin and M2's own alike. At most
+`TWIN_EDGE_RETRIES` (3) checks again after the first in a run: the count is the node's `edgeChecks` (absent: 1), updated in the
+journal with the result (`node.updated` on `twin_work`), so a resumed run counts the earlier ones. Once the edge passes, the twin
+is used as if it had passed at once: M2 propagates over it, and a disproof's twin is reported and redirects the work. Tested in
+`orchestrator/test/informal-disproof.test.ts` with a simulated Lean whose link-lemma checks are server errors: checked again and
+used, three times and no more, and by M2.
 
 ## Labels, nogoods and the value of a lemma
 
@@ -404,7 +434,7 @@ hook reads it back:
 
 | Node | Written | Holds |
 |---|---|---|
-| `twin_work` | when the twin is made, and updated when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked, how the side ended (`pending` until it does) and its tries |
+| `twin_work` | when the twin is made (by the line, or by the run after an informal disproof), and updated when its edge is checked again and when the refutation side ends | the problem, the negation's claim, the edge, whether it was checked and how many checks were made (`edgeChecks`), how the side ended (`pending` until it does) and its tries |
 | `alias` | when a short name is first given to a claim or edge | the problem, the id and the name: a name quoted in a prompt stays valid, and is not given to another claim |
 | `derivation_intent` | before a composed proof is submitted | what the `derivation` node will say, without the verdict |
 

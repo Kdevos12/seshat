@@ -4,6 +4,7 @@ import type { HarnessEvent, Projection } from "@seshat/core";
 import { frontier, type FrontierEntry, type FrontierOptions, frontierScore, MemoryStore, topEntries } from "@seshat/memory";
 import { chainProblems, modelFreePart } from "./consolidate.ts";
 import { JUDGMENT_KIND } from "./breakpoints.ts";
+import { impasseLines, renderImpasses } from "./gate-report.ts";
 import { HINT_KIND, STEER_KIND } from "./team.ts";
 import { turnRecords } from "./turns.ts";
 
@@ -118,6 +119,10 @@ export function renderDigest(events: readonly HarnessEvent[], p: Projection, ctx
     for (const m of modes) if (m.type === "campaign.mode_changed") lines.push(`- Change of mode after the impasse: ${m.data.mode} (${clip(m.data.reason, 200)}).`);
     lines.push("");
   }
+
+  // The impasses (IS0): evidence that a path was dead, and what the policy did about it. Never a status.
+  const impasses = impasseLines(events);
+  if (impasses.length > 0) lines.push("## Impasses", "", ...renderImpasses(impasses, LIST), "");
 
   // The questions that nobody had to answer for the run to go on.
   lines.push("## Open questions", "");

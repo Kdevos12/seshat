@@ -45,6 +45,8 @@ export interface Occurrence {
 export interface SorryBatteryOutcome {
   text: string;
   submission?: Submission;
+  /** How many `sorry` the battery closed in `submission` (Lean checked the file with no error and that many `sorry` fewer). */
+  closed?: number;
 }
 
 /** What one attempt records (the data of the node). */
@@ -189,6 +191,7 @@ export async function closeSorries(d: SorryBatteryDeps, submission: Submission, 
       fence(next.proof),
     ].join("\n"),
     submission: next,
+    closed,
   };
 }
 

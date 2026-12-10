@@ -326,6 +326,19 @@ describe("blueprints: sessions with tools on holes", () => {
     assert.ok(nodes(events, "hole_verdict").every((v) => v.verdict !== "proved"));
   });
 
+  it("ends a hole session at its third check refused before Lean ran it, journals the impasse with the session, and gives the verdict too_hard (IS5)", { timeout: 60000 }, async () => {
+    const refused = () => check("exact bad", "import Mathlib");
+    const { events, faux } = await oneHole(named(HARD_AUX), refused(), {}, [refused(), refused()]);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.equal(ofType(events, "model_call.finished").filter((m) => m.data.site === "scheduler.hole").length, 3);
+    assert.deepEqual(nodes(events, "m12_session").map((n) => [n.stop, n.verdict]), [["refused_checks", "too_hard"]]);
+    const hole = holeOf(events);
+    const impasses = ofType(events, "impasse.detected");
+    assert.deepEqual(impasses.map((e) => [e.data.kind, e.data.claimId, e.data.action]), [["refused_checks", hole, "stop_session"]]);
+    assert.ok(impasses[0]?.data.evidence.some((line) => /^hole session .+:1$/.test(line)), impasses[0]?.data.evidence.join("; "));
+    assert.deepEqual(statusOf(events, hole), [], "no status changed");
+  });
+
   it("ends a session that says nothing, or says it is too hard, with the verdict too_hard", { timeout: 60000 }, async () => {
     for (const session of [say("I cannot do this."), call("hole_verdict", { verdict: "too_hard" })]) {
       const { events, faux } = await oneHole(named(HARD_AUX), session);

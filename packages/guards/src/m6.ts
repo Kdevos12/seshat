@@ -3,12 +3,12 @@ import type { AttemptAnnotation, Briefing, CheckDecision, CheckVeto, JsonObject,
 import type { Json } from "@seshat/core";
 import { classifyFailure, classifyStrategy, type LeanState, leanState, normalizeDetail } from "@seshat/memory";
 import { type CitationEnv, knownSorries, unresolvedReferences } from "./citations.ts";
-import { DEFAULT_WATCH, type DetectorKind, type Finding, noticeFor, type Observation, ProverWatch, REPEAT_DIRECTIVE_AT, REPEAT_STOP_AT, repeatDirective, repeatCounts, repeatKey, RepeatCounter, SessionWatch } from "./detectors.ts";
+import { afterBattery, DEFAULT_WATCH, type DetectorKind, type Finding, noticeFor, type Observation, ProverWatch, REPEAT_DIRECTIVE_AT, REPEAT_STOP_AT, repeatDirective, repeatCounts, repeatKey, RepeatCounter, SessionWatch } from "./detectors.ts";
 import { type DriftData, driftNodes, recordDrift } from "./drift.ts";
 import { categoryOf, framingProblems, isOpenConjecture, neutralQuestion } from "./framing.ts";
 import { scrubLeanOutput } from "./rawerrors.ts";
 import { type LastCheck, lastCheckOf, revisionProblem } from "./revisions.ts";
-import { auxDeclarations, clip, codeSize, leanPassages } from "./text.ts";
+import { auxDeclarations, clip, codeSize, isBareSorry, leanPassages } from "./text.ts";
 
 /** Replaces the lines of the notes that cite something that resolves to nothing known. */
 export const UNSOURCED_MARK = "[unsourced reference removed]";
@@ -467,10 +467,12 @@ export function createM6(env: M6Env = {}): Line {
         const finding = state.watch.observe({
           index: check.index,
           label,
-          state: leanState(check.report, { aux, statement }),
+          // The `sorry` the battery closed with no model call count as closed (documentation/guards.md, "Drift detectors").
+          state: afterBattery(leanState(check.report, { aux, statement }), check.battery),
           size: codeSize(check.submission),
+          ...(isBareSorry(check.submission) ? { bare: true } : {}),
           ...(failure !== undefined ? { failureClass: failure.class } : {}),
-          accepted: check.accepted,
+          accepted: check.accepted || check.battery?.completed === true,
           ...(restating !== undefined ? { restating } : {}),
         });
         if (finding === undefined) return repeat === undefined ? undefined : repeatDecision(session, run, check.index, repeat);

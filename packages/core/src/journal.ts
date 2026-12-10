@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { chainOfJournal, type MemoryChain } from "./chain.ts";
 import { DECISION_BACKENDS, DECISION_SITES, decisionSiteProblem } from "./decisions.ts";
-import { CHILD_KINDS, type EventBody, type EventDataMap, type EventType, GATE_ACTIONS, GATE_DECIDERS, GATE_SITES, type HarnessEvent } from "./events.ts";
+import { CHILD_KINDS, type EventBody, type EventDataMap, type EventType, GATE_ACTIONS, GATE_DECIDERS, GATE_SITES, type HarnessEvent, IMPASSE_ACTIONS, IMPASSE_KINDS } from "./events.ts";
 import { statementIdV0 } from "./ids.ts";
 import { EventLog, readEvents, USER_NAME } from "./log.ts";
 import { CONSOLIDATION_ACTOR, CONSOLIDATION_NODE_KINDS, HUMAN_NODE_KINDS, Projection, StaleProjectionError } from "./projection.ts";
@@ -378,6 +378,16 @@ export class Journal {
       case "problem.parked": {
         this.onlyOrchestrator(event.type, actor);
         if (!p.problem(event.data.problemId)) throw new Error(`unknown problem ${event.data.problemId}`);
+        return;
+      }
+      case "impasse.detected": {
+        this.onlyOrchestrator(event.type, actor);
+        const d = event.data;
+        if (!p.problem(d.problemId)) throw new Error(`unknown problem ${d.problemId}`);
+        if (d.claimId !== undefined && !p.claim(d.claimId)) throw new Error(`impasse.detected: unknown claim ${d.claimId}`);
+        if (!(IMPASSE_KINDS as readonly string[]).includes(d.kind)) throw new Error(`impasse.detected: unknown kind ${JSON.stringify(d.kind)}`);
+        if (!(IMPASSE_ACTIONS as readonly string[]).includes(d.action)) throw new Error(`impasse.detected: unknown action ${JSON.stringify(d.action)}`);
+        if (!Array.isArray(d.evidence) || d.evidence.length === 0 || d.evidence.some((e) => typeof e !== "string" || e === "")) throw new Error("impasse.detected: the evidence is a list of short lines, at least one");
         return;
       }
       case "child.started": {

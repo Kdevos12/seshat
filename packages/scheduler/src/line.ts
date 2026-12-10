@@ -2,7 +2,7 @@ import {
   HOLE_FALSE_VERDICT, HOLE_WAITING_REASON, HOLE_VERDICT_KIND, type HoleTooHardReason, type HoleVerdict, hash32, leanTextProblems, lockedNames, lockedStatements, readDeclarationHead, seeded, sha256Hex, splitCommands, statementIdV0, SUSPECT_FALSE_KIND,
 } from "@seshat/core";
 import {
-  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize,
+  Atms, checkEdge, DERIVATION_KIND, type DerivationRecord, GraphState, linkFor, lemmaValue, memorySource, parseSignature, realize, redirectedTwin,
 } from "@seshat/graph";
 import { LeanMeta } from "@seshat/lean-meta";
 import { frozenLemmas, INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection, quotedSketch, sketchOfNodes } from "@seshat/memory";
@@ -15,7 +15,8 @@ import { type BaseDepths, BLUEPRINT_FORMAT, blueprintNotice, contextFor, depende
 import { leafPrice, priceBook, taskWeight } from "./pricing.ts";
 import { ProofNumbers, type PnClaim, type PnGroup } from "./proofnumbers.ts";
 import { cutFailures } from "./repair.ts";
-import { defsProblems, haveSteps, liftHaves, type Lift, restatedStep } from "./lift.ts";
+import { impasseAction } from "./gate.ts";
+import { defsProblems, haveSteps, illPosedHole, type IllPosedLimits, liftHaves, type Lift, restatedStep } from "./lift.ts";
 import { draftPrompt, holeStepSection, PLANNER_CALL_SHARE, PLANNER_ERRORS, PLANNER_ERROR_CHARS, plannerPrompt, type PlannerHole, SITE_PLANNER } from "./refine.ts";
 import {
   asRecord, HUMAN_SKETCH_ATTEMPT, isRefinement, LEAN_SKETCH_KIND, type LeanSketchRecord, PREFLIGHT_KIND, type PreflightRecord, REFINE_STOP_KIND, type RefineStopRecord, SESSION_KIND, type SessionRecord, SKETCH_KIND, type SketchRecord, SUBSUMPTION_KIND, type SubsumptionRecord,
@@ -77,6 +78,14 @@ export const M12_OPTIONS = {
    */
   redraftDepth: 0,
   /**
+   * The screen of an ill-posed hole (plan change IS3, blueprints only): a hole of a lifted draft (`fromInformal`, or a local redraft) with at least this many
+   * hypotheses (its explicit binders: the context `extract_goal` printed), or with a statement of at least `illPosedChars` characters, gets no session. It is an
+   * `ill_posed_hole` impasse and goes to its local redraft (DP7) at once, once: an ill-posed hole of that redraft gets no session and no redraft, and counts as
+   * failed. A draft one of whose holes states its target again is refused as before, and is drafted once more. 0 turns a threshold off.
+   */
+  illPosedHypotheses: 12,
+  illPosedChars: 300,
+  /**
    * Suspicion has a price (plan change VL4, blueprints only): a hole with a `suspect_false` node of the problem (the pre-flight's `plausible` counterexample, or a
    * session's `statement_wrong` that Lean did not check) gets a low disproof price in the proof numbers, the pre-flights of the ready holes run before a task is
    * chosen, and a suspect hole that may still have its local redraft (`redraftDepth`) gets it before any further paid session, first among the holes due one. It
@@ -123,6 +132,7 @@ interface Settings {
   fromInformal: boolean;
   drafts: number;
   redraftDepth: number;
+  illPosed: IllPosedLimits;
   suspectFirst: boolean;
   localDefs: boolean;
   kernelDecide: boolean;
@@ -158,6 +168,7 @@ function settings(options: Readonly<JsonObject>): Settings {
     fromInformal: flag("fromInformal"),
     drafts: num("drafts", 1),
     redraftDepth: num("redraftDepth", 0),
+    illPosed: { hypotheses: num("illPosedHypotheses", 0), chars: num("illPosedChars", 0) },
     suspectFirst: flag("suspectFirst"),
     localDefs: flag("localDefs"),
     kernelDecide: flag("kernelDecide"),
@@ -244,6 +255,22 @@ function allSketchRecords(problem: ProblemContext): Array<{ nodeId: string; reco
 /** The sketches the scheduler works from: a draft that was not kept is left out, so that it is never registered, revised or counted. */
 const sketchRecords = (problem: ProblemContext): Array<{ nodeId: string; record: SketchRecord }> => allSketchRecords(problem).filter(({ record }) => record.discarded !== true);
 
+/**
+ * The claim the problem's own blueprints decompose (the one place M12 chooses it): the problem's claim, or its negation once the run redirected the
+ * problem's work there (a `false_target` impasse, action `redirect`: an accepted informal disproof whose twin Lean linked, `redirectedTwin`,
+ * documentation/informal.md). Then the draft, the refinement rounds and the proof numbers work on the negation, on its own small file; the outer
+ * prover works on the negation of the claim's file, whose sketches, repairs and frozen links are not blueprints of the root. A proof of the negation
+ * refutes the claim only through `validate`, the certifier and the propagation.
+ */
+const rootOf = (problem: ProblemContext): string =>
+  redirectedTwin((kind) => problem.memory.nodes(kind, { claimId: problem.claimId }), problem.memory.impasses(problem.problemId), problem.problemId)?.negationId ?? problem.claimId;
+
+/** The file a blueprint of the root is checked on: the root's own small file when it is not the problem's claim (`ProblemContext.checkSketch` with `claimId`). */
+const rootFile = (problem: ProblemContext): { claimId: string } | undefined => {
+  const root = rootOf(problem);
+  return root === problem.claimId ? undefined : { claimId: root };
+};
+
 /** The sketches of the problem's own claim: a hole's local redraft (DP7, `redraftOf`) left out. */
 const ownSketchRecords = (problem: ProblemContext): Array<{ nodeId: string; record: SketchRecord }> => sketchRecords(problem).filter(({ record }) => record.redraftOf === undefined);
 
@@ -266,10 +293,11 @@ const edgeChecked = (problem: ProblemContext, record: SketchRecord): boolean => 
 function nestingOf(problem: ProblemContext, claimId: string): number {
   const records = sketchRecords(problem).filter(({ record }) => record.healthy && record.registered);
   let depth = 0;
-  for (let id = claimId; id !== problem.claimId; depth++) {
+  const root = rootOf(problem);
+  for (let id = claimId; id !== root; depth++) {
     const record = records.find(({ record }) => record.holes.includes(id))?.record;
     if (record === undefined || depth > records.length) return Number.POSITIVE_INFINITY;
-    id = record.redraftOf ?? problem.claimId;
+    id = record.redraftOf ?? root;
   }
   return depth;
 }
@@ -331,6 +359,30 @@ function stepOf(problem: ProblemContext, claimId: string): string | undefined {
   return undefined;
 }
 
+/** Where a hole session after an oscillation starts (plan change IS4): the regions of the best checked state, its counts and the session that reached it. */
+export interface HoleStart {
+  aux: string;
+  proof: string;
+  errors: number;
+  sorries: number;
+  session: number;
+}
+
+/** The characters of each region of the best checked state that the prompt shows (IS4); a longer region is cut, with a line that says so. */
+export const HOLE_START_CHARS = 4000;
+
+/** The prompt's section for the session after an oscillation (plan change IS4): the best checked state, and the request for another approach. */
+export function startSection(start: HoleStart): string {
+  const region = (text: string): string => (text.length <= HOLE_START_CHARS ? text : `${text.slice(0, HOLE_START_CHARS)}\n-- (cut here)`);
+  return [
+    "The harness stopped the last session on this lemma: its checks oscillated (the errors did not fall over three checks, or sorry was added at two checks in a row).",
+    `Start from the best state the sessions on this lemma reached, not from where the last one ended: session ${start.session}'s check, where Lean reported ${start.errors} error(s) and ${start.sorries} sorry (the given lemmas' included). Its regions:`,
+    start.aux.trim() === "" ? "AUX: empty." : `AUX:\n\`\`\`lean\n${region(start.aux)}\n\`\`\``,
+    `PROOF:\n\`\`\`lean\n${region(start.proof)}\n\`\`\``,
+    "Check it first with lean_check, then take another approach than the one that oscillated. Do not add sorry to lower the error count.",
+  ].join("\n");
+}
+
 /** Why a hole session ended `too_hard`: the model said so, or the session was cut by its turns (or its context), or by the money, or the model ended it with no proof (`HOLE_TOO_HARD_REASONS`). */
 function tooHardReason(result: Pick<HoleSessionResult, "stop" | "verdict">): HoleTooHardReason {
   if (result.verdict?.verdict === "too_hard") return "model_said";
@@ -366,6 +418,20 @@ function compileErrorOf(problem: ProblemContext, claimId: string): string | unde
     .nodes(PREFLIGHT_KIND, { claimId })
     .map((n) => asRecord<PreflightRecord>(n.data))
     .find((r) => r.problemId === problem.problemId && r.compileError !== undefined)?.compileError;
+}
+
+/**
+ * Why the screen found a hole ill-posed (plan change IS3), from the registered lifted draft that recorded it (`SketchRecord.illPosed`), and whether that draft is
+ * itself a second result (`again`: its ill-posed holes are not redrafted). Undefined for a hole the screen passed.
+ */
+function illPosedOf(problem: ProblemContext, claimId: string): { reason: string; again: boolean } | undefined {
+  for (const { record } of sketchRecords(problem)) {
+    if (!record.healthy || !record.registered || record.illPosed === undefined) continue;
+    const name = record.names[record.holes.indexOf(claimId)];
+    const found = name === undefined ? undefined : record.illPosed.find((h) => h.name === name);
+    if (found !== undefined) return { reason: found.reason, again: record.again === true };
+  }
+  return undefined;
 }
 
 /** M12's options `holeContinuation` and `holeProgress` together: none, one session more for a hole cut by its turns (LP5), or more while Lean shows progress (VL3). */
@@ -500,6 +566,8 @@ export function createM12Line(): Line {
         if (record.blueprint === true && (workOf(problem, claimId) !== undefined || falseOf(problem, claimId))) continue;
         // A hole whose file does not compile gets no session (task 51): the planner's next round hears of it.
         if (compileErrorOf(problem, claimId) !== undefined) continue;
+        // An ill-posed hole of a lifted draft gets no session (IS3): it goes to its local redraft, or counts as failed.
+        if (record.blueprint === true && illPosedOf(problem, claimId) !== undefined) continue;
         const mine = tasks.filter((task) => task.claimId === claimId);
         if (mine.some((task) => task.status !== "done" && task.status !== "failed" && task.status !== "cancelled")) continue;
         // PC4 item 1: the cap is per outer session, that is per sketch: the tasks of this sketch's holes, not of every sketch the problem has had.
@@ -528,7 +596,7 @@ export function createM12Line(): Line {
   async function registerAll(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
     for (const { nodeId, record } of sketchRecords(problem)) {
       if (record.registered) continue;
-      const parentId = record.redraftOf ?? problem.claimId;
+      const parentId = record.redraftOf ?? rootOf(problem);
       const parent = problem.memory.claim(parentId);
       const header = record.redraftOf === undefined ? work.header : (parent?.header ?? work.header);
       const stored = problem.memory.blobs.get(record.submission);
@@ -589,6 +657,11 @@ export function createM12Line(): Line {
       }
       await propagate(problem, work);
       problem.memory.updateNode(nodeId, { registered: true, names, holes, ...(edge !== undefined ? { edgeId: edge.edgeId } : {}) }, "the sketch is registered");
+      // The ill-posed holes the screen found at the lift (IS3) are impasses, each journaled once: no session, and the local redraft when it can be made.
+      for (const bad of record.illPosed ?? []) {
+        const id = holes[names.indexOf(bad.name)];
+        if (id !== undefined) reportIllPosed(problem, s, id, record.again === true, [`${bad.name}: ${bad.reason}`, `a hole of ${record.attemptId}`]);
+      }
       ensureTasks(problem, s);
     }
   }
@@ -650,6 +723,11 @@ export function createM12Line(): Line {
         failed = true;
         continue;
       }
+      // An ill-posed hole (IS3) gets no session: with no redraft that can still derive it, it has failed.
+      if (illPosedOf(problem, id) !== undefined) {
+        failed = true;
+        continue;
+      }
       if (tasks.some((task) => task.claimId === id && live(task))) return false;
       const last = verdictsOf(problem, id).at(-1);
       if (last === undefined) return false;
@@ -684,7 +762,8 @@ export function createM12Line(): Line {
       const verdict = id === undefined ? undefined : verdictsOf(problem, id).at(-1);
       const session = id === undefined ? undefined : sessionRecords(problem).filter((r) => r.claimId === id).at(-1);
       const compile = id === undefined ? undefined : compileErrorOf(problem, id);
-      const detail = compile !== undefined ? `its statement does not compile: ${compile}` : (verdict?.argument ?? session?.reasons[0]);
+      const ill = id === undefined ? undefined : illPosedOf(problem, id);
+      const detail = compile !== undefined ? `its statement does not compile: ${compile}` : ill !== undefined ? `it is ill-posed and had no session: ${ill.reason}` : (verdict?.argument ?? session?.reasons[0]);
       return {
         name,
         status: claim?.status ?? "not registered",
@@ -720,7 +799,7 @@ export function createM12Line(): Line {
     if (problem.memory.nodes(REFINE_STOP_KIND, { claimId: problem.claimId }).some((n) => asRecord<RefineStopRecord>(n.data).problemId === problem.problemId)) return false;
     const rounds = sketchRecords(problem).filter(({ record }) => isRefinement(record)).length;
     if (rounds >= s.maxRefinements) return false;
-    const target = problem.memory.claim(problem.claimId);
+    const target = problem.memory.claim(rootOf(problem));
     if (target === undefined || accepted(target.status)) return false;
     const base = refineBase(problem);
     const stored = base === undefined ? undefined : problem.memory.blobs.get(base.record.submission);
@@ -759,7 +838,8 @@ export function createM12Line(): Line {
     const cut = dropHeaderImports(answer.written.aux, work.header);
     const answered = { aux: cut.aux, proof: answer.written.proof };
     const reading = readSketch(answered, { ...readOptions(s, target.statement), depths: baseDepths(problem, base.record, submission) });
-    const report = reading.holes.length === 0 ? undefined : await problem.checkSketch(answered);
+    const file = rootFile(problem);
+    const report = reading.holes.length === 0 ? undefined : await (file === undefined ? problem.checkSketch(answered) : problem.checkSketch(answered, file));
     const record = sketchRecordOf(problem, s, attemptId, answered, reading, report, extra);
     problem.memory.recordNode({ kind: SKETCH_KIND, claimId: problem.claimId, data: { ...record } });
     problem.log(`refinement round ${round} (case ${base.case}): ${describeBlueprint(record)}`);
@@ -815,7 +895,7 @@ export function createM12Line(): Line {
    * drafts are ranked first, DP3). With `claimId`, a hole's local redraft (DP7): everything is done on that claim's own file, `target` is its statement, and
    * the record has `redraftOf`.
    */
-  async function makeDraft(problem: ProblemContext, s: Settings, attemptId: string, proof: string, target: string, claimId?: string, defs = ""): Promise<Draft> {
+  async function makeDraft(problem: ProblemContext, s: Settings, attemptId: string, proof: string, target: string, claimId?: string, defs = "", again = false): Promise<Draft> {
     const on = claimId === undefined ? undefined : { claimId };
     const sketch = problem.checkSketch as NonNullable<ProblemContext["checkSketch"]>;
     const check = on === undefined ? sketch : (submission: Parameters<typeof sketch>[0]) => sketch(submission, on);
@@ -823,18 +903,20 @@ export function createM12Line(): Line {
     const battery = closeSorries === undefined || on === undefined ? closeSorries : (submission: Parameters<typeof closeSorries>[0], report: Parameters<typeof closeSorries>[1]) => closeSorries(submission, report, on);
     // The DEFS region (VL5a) is the head of the AUX region: the lifted lemmas follow it.
     const written = { aux: defs.trim() === "" ? "" : defs.trim(), proof };
-    const extra: Partial<SketchRecord> = { planner: true, fromInformal: true, ...(claimId !== undefined ? { redraftOf: claimId } : {}) };
+    // A draft of the root (the negation, after an informal disproof) is on the root's file and is the problem's own blueprint, not a hole's redraft.
+    const extra: Partial<SketchRecord> = { planner: true, fromInformal: true, ...(claimId !== undefined && claimId !== rootOf(problem) ? { redraftOf: claimId } : {}), ...(again ? { again: true } : {}) };
     const steps = haveSteps(proof).length;
-    const refused = (why: string, report?: Parameters<typeof sketchRecordOf>[5]): Draft => ({
-      record: sketchRecordOf(problem, s, attemptId, written, { holes: [], others: [], problem: why }, report, extra), holes: Number.MAX_SAFE_INTEGER, steps,
+    const refused = (why: string, report?: Parameters<typeof sketchRecordOf>[5], more: Partial<SketchRecord> = {}): Draft => ({
+      record: sketchRecordOf(problem, s, attemptId, written, { holes: [], others: [], problem: why, ...(more.failureClass === "restates_target" ? { failureClass: "restates_target" as const } : {}) }, report, { ...extra, ...more }), holes: Number.MAX_SAFE_INTEGER, steps,
     });
     // A definition can change what a statement means: the region is screened before Lean sees it, and a draft whose region is refused is refused whole.
     const unsafe = defsProblems(written.aux, target);
     if (unsafe.length > 0) return refused(`the draft's DEFS region is refused: ${unsafe.join("; ")}`);
     const first = await check(written);
     if (first.leanStatus === undefined || first.messages.some((m) => m.severity === "error")) return refused("the draft proof has errors Lean reports", first);
-    const again = restatedStep(proof, target);
-    if (again !== undefined) return refused(`the draft leaves the theorem itself as its step ${again}: it is no step toward it`, first);
+    const restated = restatedStep(proof, target);
+    // A step that is the theorem again is an ill-posed hole (IS3), screened before the lift: the draft is refused, and drafted once more.
+    if (restated !== undefined) return refused(`the draft leaves the theorem itself as its step ${restated}: it is no step toward it`, first, { failureClass: "restates_target", illPosed: [{ name: restated, reason: "it states the target again" }] });
     let lift: Lift = { aux: written.aux, proof, closed: 0, lifted: [] };
     if (first.holes) {
       lift = await liftHaves({ check, ...(battery !== undefined ? { battery } : {}) }, { ...written, report: first });
@@ -848,7 +930,10 @@ export function createM12Line(): Line {
       const why = `the draft has no hole left: it was submitted to Lean through validate, which said ${verdict.verdict}${verdict.verdict === "valid" ? "" : ` (${verdict.reasons[0] ?? "no reason"})`}`;
       return { record: sketchRecordOf(problem, s, attemptId, lifted, { holes: [], others: [], problem: why }, report, { ...extra, lifted: true }), holes: 0, steps };
     }
-    const record = sketchRecordOf(problem, s, attemptId, lifted, readSketch(lifted, readOptions(s, target)), report, { ...extra, lifted: true });
+    const reading = readSketch(lifted, readOptions(s, target));
+    // The screen of the lifted holes (IS3), before any session: a hole that states the target again (the reading refuses the draft), or that is too large.
+    const illPosed = s.blueprints ? reading.holes.flatMap((h) => { const reason = illPosedHole(h.statement, target, s.illPosed); return reason === undefined ? [] : [{ name: h.name, reason }]; }) : [];
+    const record = sketchRecordOf(problem, s, attemptId, lifted, reading, report, { ...extra, lifted: true, ...(illPosed.length > 0 ? { illPosed } : {}) });
     return { record, holes: record.names.length, steps };
   }
 
@@ -865,16 +950,24 @@ export function createM12Line(): Line {
    * With `hole`, the hole's local redraft (DP7, `redraftDepth`): the same drafts with the hole as the target, its informal step (`stepOf`) as the plan, on the
    * hole's own file, each call asked of the problem's budget gate; the records have `redraftOf`, and a hole that has one is not drafted again. Returns whether a
    * record was written, or that the gate skipped a call before any was.
+   *
+   * An ill-posed result (plan change IS3) is drafted once more, never twice: the kept draft whose hole states its target again is refused as before, is an
+   * `ill_posed_hole` impasse on the target, and one more draft is asked at once, told why (`again`); the local redraft of an ill-posed hole is `again` too.
    */
   async function draft(problem: ProblemContext, s: Settings, hole?: string): Promise<"written" | "skipped" | "none"> {
     if (!(hole === undefined ? s.fromInformal : s.redraftDepth > 0) || !s.blueprints || !s.subgoals || problem.checkSketch === undefined) return "none";
     if (problem.signal.aborted || problem.budget.exhausted) return "none";
-    if (hole === undefined ? allSketchRecords(problem).length > 0 : allSketchRecords(problem).some(({ record }) => record.redraftOf === hole)) return "none";
-    const target = problem.memory.claim(hole ?? problem.claimId);
+    const refusal = draftAgainDue(problem, hole);
+    if (refusal === undefined && (hole === undefined ? allSketchRecords(problem).length > 0 : allSketchRecords(problem).some(({ record }) => record.redraftOf === hole))) return "none";
+    const again = refusal !== undefined || (hole !== undefined && illPosedOf(problem, hole) !== undefined);
+    const count = refusal === undefined ? s.drafts : 1;
+    const root = rootOf(problem);
+    const target = problem.memory.claim(hole ?? root);
     if (target === undefined || accepted(target.status)) return "none";
-    const informal = hole === undefined
-      ? informalSection(informalProofOfNodes(problem.memory.nodes(INFORMAL_PROOF_KIND, { claimId: problem.claimId }), (hash) => problem.memory.blobs.get(hash)))
-      : holeStepSection(stepOf(problem, hole));
+    const found = hole === undefined ? informalProofOfNodes(problem.memory.nodes(INFORMAL_PROOF_KIND, { claimId: problem.claimId }), (hash) => problem.memory.blobs.get(hash)) : undefined;
+    // A disproof guides a draft of the negation only: with no checked twin the claim is not drafted from an argument that it is false.
+    if (found?.direction === "disproof" && root === problem.claimId) return "none";
+    const informal = hole === undefined ? informalSection(found) : holeStepSection(stepOf(problem, hole));
     if (informal === undefined) return "none";
     const name = hole === undefined ? undefined : (holeInfo(problem, hole, true)?.name ?? "aux_lemma");
     const what = name === undefined ? "the draft blueprint from the informal proof" : `the local redraft of ${name}`;
@@ -883,11 +976,11 @@ export function createM12Line(): Line {
     const drafts: Draft[] = [];
     let stopped: string | undefined;
     let skipped = false;
-    for (let k = 1; k <= s.drafts && stopped === undefined; k++) {
-      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(s.drafts > 1 ? { draft: { k, of: s.drafts } } : {}), ...(s.localDefs ? { defs: true } : {}) }), s.localDefs ? ["proof", "defs"] : ["proof"], depth);
+    for (let k = 1; k <= count && stopped === undefined; k++) {
+      const answer = await askPlanner(problem, draftPrompt({ target: target.statement, informal, ...(count > 1 ? { draft: { k, of: count } } : {}), ...(s.localDefs ? { defs: true } : {}), ...(refusal !== undefined ? { refused: refusal } : {}) }), s.localDefs ? ["proof", "defs"] : ["proof"], depth);
       // A hole's redraft is named by the hole's name and the end of its claim id: two holes of one name (in two blueprints) have two ids, the same on a resume.
-      const attemptId = `${hole === undefined ? "planner_draft" : `${name}@${hole.slice(-6)}:draft`}${s.drafts > 1 ? `_${k}` : ""}`;
-      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole, answer.written.defs));
+      const attemptId = `${hole === undefined ? "planner_draft" : `${name}@${hole.slice(-6)}:draft`}${count > 1 ? `_${k}` : ""}${refusal !== undefined ? "_again" : ""}`;
+      if ("written" in answer) drafts.push(await makeDraft(problem, s, attemptId, answer.written.proof, target.statement, hole ?? rootFile(problem)?.claimId, answer.written.defs, again));
       else if ("skip" in answer) [stopped, skipped] = [`skipped by the budget gate: ${answer.skip}`, true];
       else if ("failed" in answer) stopped = clip(answer.failed, 160);
       else if ("stopped" in answer) return "none";
@@ -897,14 +990,40 @@ export function createM12Line(): Line {
       if (stopped !== undefined) problem.log(`${what}: none (${stopped})`);
       return skipped ? "skipped" : "none";
     }
-    // Worst first, so that the kept draft is the last record: a healthy draft beats one that is not, then the fewest holes, then the fewest steps, then the earlier draft.
-    const ranked = drafts.map((d, k) => ({ d, k })).sort((a, b) => Number(a.d.record.healthy) - Number(b.d.record.healthy) || b.d.holes - a.d.holes || b.d.steps - a.d.steps || b.k - a.k);
+    // Worst first, so that the kept draft is the last record: a healthy draft beats one that is not, then the fewest ill-posed holes (IS3), then the fewest holes,
+    // then the fewest steps, then the earlier draft.
+    const ill = (d: Draft): number => d.record.illPosed?.length ?? 0;
+    const ranked = drafts.map((d, k) => ({ d, k })).sort((a, b) => Number(a.d.record.healthy) - Number(b.d.record.healthy) || ill(b.d) - ill(a.d) || b.d.holes - a.d.holes || b.d.steps - a.d.steps || b.k - a.k);
     for (const [place, { d }] of ranked.entries()) {
       const kept = place === ranked.length - 1;
       problem.memory.recordNode({ kind: SKETCH_KIND, claimId: problem.claimId, data: { ...d.record, ...(kept ? {} : { discarded: true }) } });
       if (kept) problem.log(`${what}${drafts.length > 1 ? ` (best of ${drafts.length}, ${d.holes === Number.MAX_SAFE_INTEGER ? "none lifted" : `${d.holes} hole(s)`}, ${d.steps} step(s))` : ""}: ${describeBlueprint(d.record)}${stopped !== undefined ? `; the rest: ${stopped}` : ""}`);
     }
+    // The kept draft states its target again (IS3): an ill-posed result, journaled on the target, and drafted once more when it is the first one.
+    const kept = (ranked.at(-1) as (typeof ranked)[number]).d.record;
+    if (kept.failureClass === "restates_target") {
+      const evidence = [...(kept.illPosed ?? []).map((h) => `${h.name}: ${h.reason}`), `a hole of ${kept.attemptId}`, kept.again === true ? "the draft is refused; it was drafted once more already" : "the draft is refused: it is drafted once more"];
+      if (problem.impasse !== undefined) problem.impasse({ claimId: hole ?? root, kind: "ill_posed_hole", evidence });
+      else problem.log(`ill-posed draft: ${evidence.join("; ")}`);
+      if (draftAgainDue(problem, hole) !== undefined && (await draft(problem, s, hole)) === "skipped") return "skipped";
+    }
     return "written";
+  }
+
+  /**
+   * Why the kept draft of the root (or of `hole`'s local redraft) was refused as ill-posed, when it is to be drafted once more (plan change IS3): one of its holes
+   * stated its target again, the policy table redrafts an ill-posed hole, and no second result (`again`) of that target exists. Undefined otherwise. A resumed run
+   * reads it from the records, so a draft cut before it is made once more then.
+   */
+  function draftAgainDue(problem: ProblemContext, hole?: string): string | undefined {
+    if (impasseAction("ill_posed_hole", { human: problem.human === true }) !== "redraft") return undefined;
+    const all = allSketchRecords(problem).map(({ record }) => record);
+    const mine = all.filter((r) => (hole === undefined ? r.fromInformal === true && r.redraftOf === undefined : r.redraftOf === hole));
+    if (mine.some((r) => r.again === true)) return undefined;
+    const kept = mine.filter((r) => r.discarded !== true).at(-1);
+    // The root's draft is made before any other sketch: once a round or a prover's sketch followed it, the work has moved on.
+    if (kept === undefined || kept.failureClass !== "restates_target" || (hole === undefined && all.filter((r) => r.discarded !== true).at(-1) !== kept)) return undefined;
+    return kept.problem ?? "a hole states the target again";
   }
 
   /**
@@ -913,6 +1032,9 @@ export function createM12Line(): Line {
    */
   function redraftDue(problem: ProblemContext, s: Settings, claimId: string, tasks: readonly TaskInfo[]): boolean {
     if (problem.memory.claim(claimId)?.status !== "open" || falseOf(problem, claimId) || compileErrorOf(problem, claimId) !== undefined || workOf(problem, claimId) !== undefined) return false;
+    // An ill-posed hole (IS3) is due at once, with no session before it, when its redraft can be made.
+    const ill = illPosedOf(problem, claimId);
+    if (ill !== undefined) return illPosedHeld(problem, s, claimId, ill.again) === undefined && redraftOpen(problem, s, claimId);
     // A hole suspected false (VL4) is due whatever its verdicts, and a task of it that has not started does not hold it back: the redraft comes before its sessions.
     const suspect = s.suspectFirst && suspectOf(problem, claimId);
     if (tasks.some((task) => task.claimId === claimId && (suspect ? task.status === "running" : live(task)))) return false;
@@ -921,9 +1043,29 @@ export function createM12Line(): Line {
     return redraftOpen(problem, s, claimId);
   }
 
+  /**
+   * Why an ill-posed hole (IS3) gets no local redraft, or undefined when it may get one: the policy table's action for `ill_posed_hole` is `redraft`, DP7 is on and
+   * reaches the hole, and the draft it is a hole of is no second result (`again`: a hole is redrafted once).
+   */
+  function illPosedHeld(problem: ProblemContext, s: Settings, claimId: string, again: boolean): string | undefined {
+    if (impasseAction("ill_posed_hole", { human: problem.human === true }) !== "redraft") return "the impasse policy does not redraft it";
+    if (s.redraftDepth <= 0) return "the local redraft (DP7) is off";
+    if (again) return "it is a hole of a second result, which is not redrafted again";
+    if (nestingOf(problem, claimId) > s.redraftDepth) return `it sits deeper than the local redraft reaches (${s.redraftDepth})`;
+    return undefined;
+  }
+
+  /** Reports an ill-posed hole (IS3) through the problem's impasse hook, once per hole, saying whether its local redraft can be made. It changes no claim. */
+  function reportIllPosed(problem: ProblemContext, s: Settings, claimId: string, again: boolean, evidence: readonly string[]): void {
+    const held = illPosedHeld(problem, s, claimId, again);
+    const report = { claimId, kind: "ill_posed_hole" as const, evidence: [...evidence, held === undefined ? "no session: it goes to its local redraft" : `no session and no redraft (${held}): it counts as failed`] };
+    if (problem.impasse !== undefined) problem.impasse(report);
+    else problem.log(`ill-posed hole: ${report.evidence.join("; ")}`);
+  }
+
   /** Whether the hole may still get its local redraft: it sits at most `redraftDepth` deep and has no redraft record yet. */
   function redraftOpen(problem: ProblemContext, s: Settings, claimId: string): boolean {
-    return nestingOf(problem, claimId) <= s.redraftDepth && !allSketchRecords(problem).some(({ record }) => record.redraftOf === claimId);
+    return nestingOf(problem, claimId) <= s.redraftDepth && (!allSketchRecords(problem).some(({ record }) => record.redraftOf === claimId) || draftAgainDue(problem, claimId) !== undefined);
   }
 
   /**
@@ -959,7 +1101,8 @@ export function createM12Line(): Line {
    * per problem. A repair that cannot be made is a line in the log and nothing else; nothing here sets a status.
    */
   async function repair(problem: ProblemContext, s: Settings, attempt: FinishedAttempt): Promise<void> {
-    if (!s.blueprints || !s.repair || problem.checkSketch === undefined) return;
+    // The outer prover's file states the problem's claim: once the work has turned to its negation, its repairs are no blueprint of it.
+    if (!s.blueprints || !s.repair || problem.checkSketch === undefined || rootFile(problem) !== undefined) return;
     const report = attempt.report;
     // A refusal before Lean, a timeout and an unreachable Lean have no errors to cut.
     if (report === undefined || attempt.submission === undefined || report.leanStatus === undefined || report.leanStatus === "timeout" || report.leanStatus === "server_error") return;
@@ -1042,7 +1185,8 @@ export function createM12Line(): Line {
 
   /** The proved holes of the current blueprint move into the locked prefix: `lemma name statement := by proof`, with the helper lemmas its proof carries. */
   async function freezeProved(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
-    if (!s.freeze || !s.blueprints) return;
+    // Frozen links are lemmas of the outer prover's file: a blueprint of the negation (`rootOf`) is not locked into it.
+    if (!s.freeze || !s.blueprints || rootFile(problem) !== undefined) return;
     await freezeDefs(problem, work, s);
     const current = ownSketchRecords(problem).filter(({ record }) => record.blueprint === true && record.healthy && record.registered).at(-1)?.record;
     if (current === undefined) return;
@@ -1121,7 +1265,7 @@ export function createM12Line(): Line {
    * proves it through `validate`.
    */
   async function personSketch(problem: ProblemContext, work: Work, s: Settings): Promise<void> {
-    if (!s.subgoals || problem.checkSketch === undefined || allSketchRecords(problem).length > 0) return;
+    if (!s.subgoals || problem.checkSketch === undefined || allSketchRecords(problem).length > 0 || rootFile(problem) !== undefined) return;
     const given = problem.memory
       .nodes(LEAN_SKETCH_KIND, { claimId: problem.claimId })
       .map((node) => asRecord<LeanSketchRecord>(node.data))
@@ -1167,9 +1311,10 @@ export function createM12Line(): Line {
     // Proof numbers over the decompositions: the leaf that advances the problem most for its price goes first.
     const claims = new Map<string, PnClaim>();
     const groups: PnGroup[] = [];
+    const root = rootOf(problem);
     for (const { record } of sketchRecords(problem)) {
       if (!record.healthy || !record.registered) continue;
-      groups.push({ parent: record.redraftOf ?? problem.claimId, parts: record.holes });
+      groups.push({ parent: record.redraftOf ?? root, parts: record.holes });
       for (const id of record.holes) {
         const claim = problem.memory.claim(id);
         const task = ready.find((t) => t.claimId === id);
@@ -1179,11 +1324,11 @@ export function createM12Line(): Line {
         claims.set(id, { id, ...(accepted(claim?.status) ? { settled: true } : claim?.status === "refuted" ? { dead: true } : price !== undefined ? { prove: price, ...disprove } : {}) });
       }
     }
-    claims.set(problem.claimId, { id: problem.claimId });
-    const first = new ProofNumbers([...claims.values()], groups).mostProving(problem.claimId);
+    claims.set(root, { id: root });
+    const first = new ProofNumbers([...claims.values()], groups).mostProving(root);
     const clauses = ready.map((task): Clause & { task: TaskInfo } => {
       const value = task.claimId === undefined ? 0 : (() => {
-        const v = lemmaValue(labels, task.claimId, { targets: [problem.claimId] });
+        const v = lemmaValue(labels, task.claimId, { targets: [root] });
         return v.weight + 2 * v.bottleneckFor.length;
       })();
       const weight = task.claimId !== undefined && task.claimId === first ? 0 : taskWeight(prices.get(task.taskId) as number, value);
@@ -1283,7 +1428,7 @@ export function createM12Line(): Line {
     return { checked: check.checked, reason: check.reason };
   }
 
-  function holePrompt(problem: ProblemContext, work: Work, s: Settings, info: HoleInfo, claimStatement: string, session: number, limit: number, turns: number, failures: readonly string[], step?: string): string {
+  function holePrompt(problem: ProblemContext, work: Work, s: Settings, info: HoleInfo, claimStatement: string, session: number, limit: number, turns: number, failures: readonly string[], step?: string, start?: HoleStart): string {
     const own = problem.memory.claim(info.claimId)?.header ?? work.header;
     // The blueprint's context (definitions and proved lemmas the hole names) is the end of the claim's header: shown whole, apart from the problem's own header, which may be cut.
     // With frozen links the proved lemmas of that context are shown by their statements (`lockedStatements`): a long header no longer pushes them out of the prompt, and their proofs are not the session's reading.
@@ -1303,7 +1448,34 @@ export function createM12Line(): Line {
       `Start with lean_check(aux, proof)${info.deps.length > 0 ? ", whose aux begins with the given lemmas" : ""}; then change it with lean_edit. The work is done when Lean reports no error${info.deps.length > 0 ? " and the only sorry are in the given lemmas" : " and no sorry is left"}.`,
       "To look around, the aux region may hold `#check <term>` and `example ... := ...` commands: Lean answers them, and the work counts only once they are removed.",
       failures.length > 0 ? `Earlier sessions on this lemma did not succeed:\n${boundHistory(failures).join("\n")}` : "",
+      start !== undefined ? startSection(start) : "",
     ].filter((line) => line !== "").join("\n\n");
+  }
+
+  /**
+   * Where the session after an oscillation starts (plan change IS4): the best checked state of the hole's sessions that oscillated (fewest errors, then fewest
+   * `sorry`, the latest on a tie), read from their `m12_session` records and the blob store, and the cards those sessions had. Undefined unless the hole's
+   * last session (not counting one that ended in an error) ended as `oscillation`. A state whose blob is missing is no start; the card is still changed.
+   */
+  function holeStart(problem: ProblemContext, records: readonly SessionRecord[]): { start?: HoleStart; avoid: string[] } | undefined {
+    // A session that ended in an error (an outage) is tried again and is no session here: the one before it decides.
+    if (records.filter((r) => r.stop !== "error").at(-1)?.stop !== "oscillation") return undefined;
+    const avoid = [...new Set(records.flatMap((r) => (r.card === undefined ? [] : [r.card])))];
+    let best: { record: SessionRecord; state: NonNullable<SessionRecord["best"]> } | undefined;
+    for (const record of records) {
+      const state = record.best;
+      if (state === undefined) continue;
+      if (best === undefined || state.errors < best.state.errors || (state.errors === best.state.errors && state.sorries <= best.state.sorries)) best = { record, state };
+    }
+    const stored = best === undefined ? undefined : problem.memory.blobs.get(best.state.state);
+    if (best === undefined || stored === undefined) return { avoid };
+    try {
+      const regions = JSON.parse(stored) as { aux?: unknown; proof?: unknown };
+      if (typeof regions.aux !== "string" || typeof regions.proof !== "string") return { avoid };
+      return { start: { aux: regions.aux, proof: regions.proof, errors: best.state.errors, sorries: best.state.sorries, session: best.record.session }, avoid };
+    } catch {
+      return { avoid };
+    }
   }
 
   /**
@@ -1375,7 +1547,9 @@ export function createM12Line(): Line {
       const session = mine.length + 1;
       const sessionId = `${task.taskId}:${session}`;
       const failures = mine.map((r) => clip(`- session ${r.session}: ${r.reasons.join("; ") || "no proof"}`, 300));
-      const prompt = holePrompt(problem, work, s, info, claim?.statement ?? "", session, limit, turns, failures, step);
+      // The session after an oscillation starts from the best checked state, with a card no earlier session on the hole had (IS4).
+      const restart = external ? undefined : holeStart(problem, mine);
+      const prompt = holePrompt(problem, work, s, info, claim?.statement ?? "", session, limit, turns, failures, step, restart?.start);
       let result: HoleSessionResult;
       let externalInfo: ExternalSession | undefined;
       try {
@@ -1390,7 +1564,9 @@ export function createM12Line(): Line {
         } else {
           // A hole of a hole's redraft is worked at the redraft's depth (its nesting less one): the depth a role's `deeper` serves (MM1).
           const depth = nestingOf(problem, claimId) - 1;
-          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({ claimId, prompt, turns, key: sessionId, name: info.name, done, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}) });
+          result = await (problem.holeSession as NonNullable<ProblemContext["holeSession"]>)({
+            claimId, prompt, turns, key: sessionId, name: info.name, done, ...(Number.isFinite(depth) && depth >= 1 ? { depth } : {}), ...(restart !== undefined ? { card: { avoid: restart.avoid } } : {}),
+          });
         }
       } catch (error) {
         if (isInterrupted(error)) throw error;
@@ -1460,6 +1636,11 @@ export function createM12Line(): Line {
         ...(verdict === "too_hard" ? { reason: tooHardReason(result) } : {}),
         ...(negationValidated ? { negationValidated: true } : {}), ...(result.verdict?.argument !== undefined ? { argument: clip(result.verdict.argument, 400) } : {}),
         ...(result.progress !== undefined ? { progress: result.progress } : {}),
+        // An oscillation's best checked state (IS4), for the next session on the hole; the card the session had.
+        ...(result.stop === "oscillation" && result.best !== undefined
+          ? { best: { state: problem.memory.blobs.put(JSON.stringify({ aux: result.best.submission.aux, proof: result.best.submission.proof })), errors: result.best.errors, sorries: result.best.sorries } }
+          : {}),
+        ...(result.card !== undefined ? { card: result.card } : {}),
         ...(externalInfo !== undefined ? { external: externalInfo } : {}),
       };
       problem.memory.recordNode({ kind: SESSION_KIND, claimId, data: { ...record } });
@@ -1488,7 +1669,7 @@ export function createM12Line(): Line {
       if (problem.signal.aborted) return { ended: "failed", reason: "the problem ended" };
       if (problem.budget.exhausted) return { ended: "failed", reason: "the problem's budget ran out" };
       const claim = problem.memory.claim(claimId);
-      const parent = problem.memory.claim(problem.claimId);
+      const parent = problem.memory.claim(rootOf(problem));
       const hole = sketchRecords(problem).flatMap(({ record }) => record.holes.map((id, k) => ({ id, name: record.names[k] ?? "aux_lemma" }))).find((h) => h.id === claimId);
       const name = hole?.name ?? "aux_lemma";
       const session = mine.length + 1;
@@ -1548,7 +1729,8 @@ export function createM12Line(): Line {
       afterAttempt: async (problem, attempt) => {
         const work = works.get(keyOf(problem));
         const s = settings(problem.options);
-        if (work === undefined || !s.subgoals || attempt.submission === undefined) return undefined;
+        // The outer prover's sketch is of the problem's claim: once the work has turned to its negation (`rootOf`), it is no blueprint of it.
+        if (work === undefined || !s.subgoals || attempt.submission === undefined || rootFile(problem) !== undefined) return undefined;
         // Only the record, which is cheap and has no Lean in it: the claims and the edge are made between sessions (`registerAll`).
         if (!sketchRecords(problem).some(({ record }) => record.attemptId === attempt.attemptId)) {
           const target = problem.memory.claim(problem.claimId)?.statement;
@@ -1611,21 +1793,28 @@ export function createM12Line(): Line {
       beforeSession: async (session) => {
         const work = works.get(keyOf(session));
         const s = settings(session.options);
+        // Once the work has turned to the negation, an outer session is stopped as soon as the graph refutes the claim (a proof of the negation, through `validate`).
+        if (work !== undefined && rootFile(session) !== undefined) {
+          work.state.sync();
+          const level = work.state.levelOf({ goal: "refuted", claim: session.claimId });
+          if (level !== undefined) return { stop: `the graph refutes the claim (${level}): its negation, which the informal disproof turned the work to, is proved` };
+        }
         if (work !== undefined && s.freeze && s.blueprints && s.subgoals) await soft(session, "freezing the proved holes", () => freezeProved(session, work, s));
         return undefined;
       },
 
-      // How to write a blueprint, for the outer prover, only with the option `blueprints` (PA16): the format nothing else told it.
+      // How to write a blueprint, for the outer prover, only with the option `blueprints` (PA16): the format nothing else told it. Not once the work
+      // has turned to the negation (`rootOf`): the outer prover's file is then not read as a blueprint.
       briefingSections: async (session): Promise<readonly Briefing[] | undefined> => {
         const s = settings(session.options);
-        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session))) return undefined;
+        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || rootFile(session) !== undefined) return undefined;
         return [{ title: "How to write a blueprint", text: BLUEPRINT_FORMAT }];
       },
 
       // What M12 will do with the sketch just checked, read by the function that makes the record (PA16). Without `blueprints`: nothing.
       afterCheck: async (session, check) => {
         const s = settings(session.options);
-        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || !check.report.holes) return undefined;
+        if (!s.blueprints || !s.subgoals || !works.has(keyOf(session)) || !check.report.holes || rootFile(session) !== undefined) return undefined;
         const work = works.get(keyOf(session)) as Work;
         await soft(session, "freezing the closed lemmas", () => freezeClosed(session, work, s, check));
         const reading = readSketch(check.submission, readOptions(s, session.memory.claim(session.claimId)?.statement));
@@ -1643,7 +1832,8 @@ export function createM12Line(): Line {
 
       briefing: async (session): Promise<Briefing | undefined> => {
         const work = works.get(keyOf(session));
-        if (work === undefined) return undefined;
+        // The blueprints of the negation (`rootOf`) are no lemmas of the outer prover's sketch: the informal section names the negation instead.
+        if (work === undefined || rootFile(session) !== undefined) return undefined;
         const source = memorySource(session.memory, () => work.header);
         const lines: string[] = [];
         const frozen: string[] = [];

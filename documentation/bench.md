@@ -16,6 +16,24 @@ comparison, so results stay comparable with theirs. The scanner also reads the c
 branch (Lean v4.33.1, every file a `module`), which has about three times as many solved problems,
 for later benches.
 
+### Drift: a pinned `open` problem may be solved upstream
+
+The pin keeps results comparable, but it also freezes each problem's category. A problem `research open`
+at the tag may have been solved upstream since: WOWII Conjecture 58 was disproved upstream on 2026-06-17
+(formal-conjectures #4132, a 79-vertex counterexample), after the tag and before Seshat's first
+open-problem campaigns took it as open. `harness-bench drift --checkout PINNED --upstream NEWER` scans
+both checkouts and lists, by full name (files moved when the repository was split into modules), every
+pinned problem whose category changed or that is gone, with the upstream `formal_proof` link and whether
+the statement text changed. `--open` keeps only the problems open at the pin, `--index FILE` only those of
+a bench index, `--json` prints the records (`driftOf` in `packages/bench/src/drift.ts`).
+
+On 2026-12-09 (upstream `1315eea`), 260 of the 1030 problems open at `bench-v1-lean4.27.0` were no
+longer open upstream: 234 solved, 25 gone (renamed or removed), 1 recategorized `textbook`; 124 of
+them are Erdős problems, 12 WOWII conjectures. Of `fc-bench-v1-discrete`'s 2618 problems, 15 changed.
+Run `drift` before choosing an open problem for a campaign: a problem solved upstream is a test of
+rediscovery, not of research. The command reads local checkouts only; fetching the newer one (a
+shallow `git clone`) is the user's step.
+
 ## The first bench: `fc-bench-v1-discrete`
 
 The filter `DISCRETE` (`packages/bench/src/bench.ts`) keeps a theorem when:
@@ -137,6 +155,7 @@ What was and was not done where this was written. The sources could be fetched (
 
 ```sh
 node packages/bench/src/cli.ts stats --checkout ../formal-conjectures
+node packages/bench/src/cli.ts drift --checkout ../fc-bench --upstream ../formal-conjectures-main --open
 node packages/bench/src/cli.ts build --checkout ../formal-conjectures --id fc-bench-v1-discrete --out bench/fc-bench-v1-discrete.json
 ```
 

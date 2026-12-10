@@ -36,7 +36,9 @@ import { LEAN_CERTIFY, messageOf, pricesHash, RegistryLeanCertifier, RegistryLea
 import { type GateSettings, gateSettings, leanSketchFor, NO_PROGRESS, progressOf, TaskLedger } from "@seshat/scheduler";
 import { type Grant, markOf, NO_MARK, recordedRounds, Rotation } from "./rounds.ts";
 import { Breakpoints } from "./breakpoints.ts";
-import { BudgetGate } from "./budget-gate.ts";
+import { BudgetGate, reportImpasse } from "./budget-gate.ts";
+import { MissingLibraryWatch } from "./missing-library.ts";
+import { recordGap } from "@seshat/library-builder";
 import { problemDecide } from "./decide.ts";
 import { lineLlm } from "./llm.ts";
 import { Ledger } from "./budget.ts";
@@ -97,7 +99,8 @@ import { type CardsConfig, checkCards, solveCards } from "./cards.ts";
 import { type ExternalAgentConfig, externalAgentProblems, externalAgentRecord } from "./external-agent.ts";
 import { DEFAULT_DRY_CHECKS, DEFAULT_REDRAFT_DEPTH, DEFAULT_SHOW_ALL, lockedViewOf, type LongProofConfig, DEFAULT_LONG_TRIAGE_USD, LONG_PROOF_WEIGHTS, longProofConfigProblems, recordTriage, TRIAGE_KIND, triageInputOfProjection, triageOfNodes, triageProblem } from "./triage.ts";
 import { runChild } from "./child.ts";
-import { checkInformalFirst, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop } from "./informal.ts";
+import { checkInformalFirst, detectFalseTarget, hasInformalProof, HITS_PER_FACT, INFORMAL_CALL_SHARE, INFORMAL_LINE, type InformalFirst, informalSettings, lookupFacts, recordInformalProof, runInformalLoop, SITE_INFORMAL_COUNTEREXAMPLE, SITE_INFORMAL_VERIFY } from "./informal.ts";
+import { registryCompute } from "@seshat/classical";
 import type { TestLemmas } from "@seshat/induction";
 import { ClaimBenches, type PendingResult } from "./validate.ts";
 
@@ -1409,6 +1412,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
     if (priorSpend !== undefined) ledger.seed(priorSpend);
     const domain = entry.ams.map((code) => `msc:${String(code).padStart(2, "0")}`);
     let attempts = 0;
+    /** Why the problem stopped spending on its provers at a `missing_library` impasse (IS7), when the policy said so. */
+    let missingLibraryStop: string | undefined;
     // The problem's file is read before its claim is made: its prefix is the header the statement is read under.
     let loaded: LoadedProblem | undefined;
     let loadFailure = "";
@@ -1723,7 +1728,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           });
           if (step.breakpoint !== undefined && turn !== undefined) {
             // A run with a person stops here, before anything is spent on proving: the problem waits for the next turn.
-            turn.strike({ reason: step.breakpoint.reason, detail: `${entry.fullName}: ${step.breakpoint.detail}`, breakpoint: { kind: step.breakpoint.reason, problemId: entry.id } });
+            turn.strike({ reason: step.breakpoint.reason, detail: `${entry.fullName}: ${step.breakpoint.detail}`, breakpoint: { kind: step.breakpoint.kind ?? step.breakpoint.reason, problemId: entry.id } });
             return undefined;
           }
           if (step.breakpoint !== undefined) log(`${entry.fullName}: ${step.breakpoint.detail} (recorded in the report; the run goes on)`);
@@ -1812,12 +1817,14 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                 signal: controller.signal,
                 ...(turn !== undefined ? { turn } : {}),
                 prices,
-                // The generator and the reviser are the planner's role, the verifier is its own.
+                // The generator and the reviser are the planner's role; the verifier, and the counterexample program that checks a disproof (IS2), the verifier's.
                 roleFor: (site) => {
-                  const use = site === "informal.verify" ? verifier : planner;
+                  const use = site === SITE_INFORMAL_VERIFY || site === SITE_INFORMAL_COUNTEREXAMPLE ? verifier : planner;
                   return use === undefined ? undefined : { use };
                 },
               });
+              // The host's compute tool, for a disproof's counterexample (IS2); undefined when the host offers none.
+              const counterexampleTool = registryCompute(registry, { actor: "harness:informal", scope: `informal-counterexample:${entry.id}`, prefer: "compute.python" });
               const outcome = await runInformalLoop({
                 settings,
                 llm,
@@ -1830,6 +1837,9 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                 signal: controller.signal,
                 interrupted: (error) => turn?.ended !== undefined && isTurnEnded(error),
                 log: (text) => log(`${entry.fullName}: ${text}`),
+                // IS2: the model checks itself (`self_check`, journaled once), and a disproof's counterexample is computed on the host's compute tool, as the lines use it.
+                impasse: (report) => reportImpasse(journal, { problemId: entry.id, claimId, ...report }, { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) }).action,
+                ...(counterexampleTool !== undefined ? { compute: counterexampleTool } : {}),
               });
               if (outcome.stop === "stopped") {
                 log(`${entry.fullName}: the informal proof was cut by the end of the problem and is not recorded`);
@@ -1849,7 +1859,6 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
                   claimId,
                   problemId: entry.id,
                   outcome,
-                  required: settings.passes,
                   models: { planner: planner?.model ?? config.model, verifier: verifier?.model ?? planner?.model ?? config.model },
                   hits,
                 });
@@ -1865,6 +1874,29 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
         } catch (error) {
           if (turn?.ended !== undefined && isTurnEnded(error)) return undefined;
           if (!controller.signal.aborted) log(`${entry.fullName}: the informal proof failed and was left out: ${messageOf(error)}`);
+        }
+      }
+
+      // A false target (IS1 on IS0, documentation/informal.md, "A disproof"): an accepted informal disproof whose twin (M2's, made once, recorded as M2
+      // records it) Lean linked is a `false_target` impasse, and the policy's `redirect` turns the problem's work to the negation: M12's root reads the
+      // impasse, and the outer provers work on the negation of the claim's file (below). A problem without one is left as it was; a resumed run reads the
+      // impasse back and does not report it again. A failure is logged and leaves the work on the claim.
+      let redirect = false;
+      if (config.informalFirst !== undefined && !adopted && memory !== undefined && benches !== undefined) {
+        const lineBenches = benches;
+        try {
+          const found = await detectFalseTarget({
+            memory,
+            validate: (request) => lineBenches.validate(request, { actor: "orchestrator", signal: controller.signal, problem: { problemId: entry.id, claimId, workbench } }),
+            header: problem.sketch.prefix,
+            claimId,
+            problemId: entry.id,
+            log: (text) => log(`${entry.fullName}: ${text}`),
+          });
+          if (found !== undefined) redirect = reportImpasse(journal, found, { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) }).action === "redirect";
+        } catch (error) {
+          if (turn?.ended !== undefined && isTurnEnded(error)) return undefined;
+          if (!controller.signal.aborted) log(`${entry.fullName}: the negation of the claim could not be made after the informal disproof: ${messageOf(error)}`);
         }
       }
 
@@ -1887,8 +1919,20 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       let lines: ProblemLines | undefined;
       let lineFailure: string | undefined;
       let end: (outcome: ProblemOutcome, reason?: string, proof?: string) => ProblemResult | undefined | Promise<ProblemResult | undefined> = finish;
+      // The bench the outer provers work on after a redirect: the negation of the problem's file. A refutation found there is the problem's candidate.
+      let redirected: Workbench | undefined;
       if (runLines !== undefined && memory !== undefined) {
         memory.setReference(claimId, { source: problem.source, theorem: entry.fullName });
+        if (redirect && benches !== undefined) {
+          try {
+            redirected = await benches.redirectBench({ problemId: entry.id, claimId }, controller.signal);
+            redirected.onCandidate(() => controller.abort(ABORT_SOLVED));
+            log(`${entry.fullName}: the provers work on the negation of the claim, which the informal disproof turned the work to`);
+          } catch (error) {
+            // The provers do not go back to a statement the run found false: they stop, and M12 works the negation on its own file.
+            if (!controller.signal.aborted) log(`${entry.fullName}: the negation of the claim's file does not check (${messageOf(error)}): no prover works on the claim, M12 works its negation`);
+          }
+        }
         const problemLines = runLines.problem({
           problemId: entry.id,
           claimId,
@@ -1938,10 +1982,12 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       }
       // A problem the lines settled, or that ended while they worked, gets no prover; nor does one whose
       // candidate was found before the interruption, or whose provers cannot be taken up again.
+      // A problem redirected to the negation of its claim whose negated file could not be made gets no prover either: none goes back to the claim.
       const idle =
         adopted ||
         resumeFailure !== undefined ||
-        (lines !== undefined && (lineFailure !== undefined || workbench.candidate !== undefined || controller.signal.aborted));
+        (redirect && redirected === undefined) ||
+        (lines !== undefined && (lineFailure !== undefined || workbench.candidate !== undefined || redirected?.candidate !== undefined || controller.signal.aborted));
       // The compute tool a problem gets only when the router files its statement (`RunConfig.autoTool`).
       const autoToolFiled = pinnedAuto !== undefined ? fileStatement(entry.statement) : undefined;
       if (autoToolFiled !== undefined && pinnedAuto !== undefined) log(`${entry.fullName}: the statement is filed as ${autoToolFiled}: the provers get ${pinnedAuto.capability}`);
@@ -1952,6 +1998,9 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       const shownCards = idle || config.cards === undefined ? undefined : solveCards(registry, entry.statement, domain, config.cards);
       if (shownCards !== undefined) log(`${entry.fullName}: the first briefing carries the card ${shownCards.cards.map((c) => c.id).join(", ")}`);
       if (firstCases !== undefined) log(`${entry.fullName}: the first cases are computed (${firstCases.table.rows.length} rows${firstCases.hits.length > 0 ? `, ${firstCases.hits.length} OEIS match(es)` : ""})`);
+      // IS7: the same unknown identifier in three sessions, with no verified `lean.search` hit, is a `missing_library` impasse. The watch is this
+      // problem's; a hit from the run's search keeps a name out, and a search that could not answer counts as no hit.
+      const missingLibrary = new MissingLibraryWatch({ hit: (name) => leanSearch?.hit(name) });
       /**
        * Starts one prover. `begin` starts its task (a prover the probe paused has its task running already); `resumed` is what a
        * prover that was started before carries; `probe` makes it a probe: `sessions` sessions under a ledger of its own, then it pauses.
@@ -1972,6 +2021,7 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           taskId: task.taskId,
           blobs,
           workbench,
+          ...(redirected !== undefined ? { redirect: redirected } : {}),
           journal,
           models: o.models,
           model: proverModel,
@@ -2009,8 +2059,48 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
           transcript,
           tools: autoToolFiled !== undefined && pinnedAuto !== undefined ? [...pinned.tools, pinnedAuto] : pinned.tools,
           stamp: (modelId) => stampProvenance(provenance, { modelId }),
-          onAttemptEnd: (attempt) => {
+          onAttemptEnd: ({ report, ...attempt }) => {
             void router.attemptEnded({ ...attempt, taskId: task.taskId, claimId });
+            // IS7: the session's last check that Lean answered names an unknown identifier the search did not find, three sessions in a row.
+            // The gap is evidence; the policy table's `stop_problem` ends the problem's spending here, and the gap is what a library builder reads.
+            if (report !== undefined && missingLibraryStop === undefined) {
+              const messages = report.messages.filter((message) => message.severity === "error").map((message) => message.text);
+              for (const gap of missingLibrary.observe({ attemptId: attempt.attemptId, messages })) {
+                const action = reportImpasse(
+                  journal,
+                  {
+                    problemId: entry.id,
+                    claimId,
+                    kind: "missing_library",
+                    evidence: [`unknown identifier ${gap.concept} in ${gap.count} sessions`, `no lean.search hit for ${gap.concept}`],
+                  },
+                  { human: config.consortium !== undefined, log: (text) => log(`${entry.fullName}: ${text}`) },
+                ).action;
+                // Under consortium the table's `ask` is the team's: the turn ends at an impasse breakpoint, the problem waits for the next turn, and
+                // nothing is aborted. Without a person, `stop_problem` ends the problem's spending as the plan says.
+                if (action === "ask") {
+                  turn?.strike({
+                    reason: "impasse",
+                    detail: `${entry.fullName}: the same missing name ${gap.concept} in ${gap.count} sessions, with no lean.search hit; the team is asked`,
+                    breakpoint: { kind: "missing_library", problemId: entry.id },
+                  });
+                  continue;
+                }
+                if (action !== "stop_problem") continue;
+                let recorded = false;
+                try {
+                  recordGap(memory ?? new MemoryStore({ journal, blobs }), gap);
+                  recorded = true;
+                } catch (error) {
+                  log(`${entry.fullName}: the missing name ${gap.concept} could not be recorded for the library builder: ${messageOf(error)}`);
+                }
+                missingLibraryStop =
+                  `the same missing name ${gap.concept} in ${gap.count} sessions, with no lean.search hit: the problem stops spending on provers` +
+                  (recorded ? ", and the gap is recorded for the library builder" : "");
+                controller.abort(ABORT_STOPPED);
+                break;
+              }
+            }
             breakpoints?.afterAttempt(entry.id);
           },
           // A prover that the turn interrupted has not ended: its task stays running, as a process that ended leaves it.
@@ -2084,7 +2174,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
             // A probe whose session was started before the interruption is over: the gate decides what follows from what it made.
             const probeLedger = (sliceLedger ?? ledger).child(capUsd);
             // The Lean draft (`RunConfig.leanDraft`, CL2) comes first, under the probe's ledger, for a fresh problem the triage did not call `long`; a candidate ends the problem.
-            if (config.leanDraft !== undefined && again === undefined && !gate.long && (await leanDraft(draftDeps(probeLedger))).solved) return [];
+            // It drafts the claim, so not after a redirect to its negation.
+            if (config.leanDraft !== undefined && again === undefined && !gate.long && redirected === undefined && (await leanDraft(draftDeps(probeLedger))).solved) return [];
             const result = await settleRun(startProver(first, { begin: true, resumed: resumedFirst, probe: { sessions: 1, ledger: probeLedger } }));
             if (result.status === "fulfilled" && result.value.stop === "slice") probeCut = true;
             if (result.status === "rejected" || result.value.stop !== "probe") return [result];
@@ -2203,6 +2294,8 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       if (o.signal?.aborted) return await end("aborted", "the run was stopped");
       if (ledger.exhausted) return await end("unsolved", runLedger.exhausted ? "the run's budget ran out" : "the problem's budget ran out");
       if (provers.length > 0 && provers.every((p) => p.stop === "errors")) return await end("error", proverErrors(journal, workbench.attemptIds));
+      // A `missing_library` impasse stopped the problem's spending (IS7): the reason is the impasse's, not the abort's.
+      if (missingLibraryStop !== undefined) return await end("unsolved", missingLibraryStop);
       // The provers that ended before the interruption ended for the reasons their tasks give.
       const before = endedBefore.length === 0 ? "" : `before the interruption, ${endedBefore.map((row) => row.reason ?? row.status).join("; ")}`;
       if (provers.length === 0 && again !== undefined) return await end("unsolved", before === "" ? "no prover was left to run" : before);

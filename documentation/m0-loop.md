@@ -318,6 +318,67 @@ option is off in `harness run` and on in `harness solve`'s defaults set `v2` ([q
 
 A session with a tool besides `lean_check` and `lean_edit` (`lean.lsp`, `lean.search`, any `--tool`) can spend its turns looking: in two real runs on 2026-11-13, 15 of 24 and 6 of 12 prover sessions never called `lean_check`, and progress, the budget gate and the ladder are measured on checks. The session therefore counts its model turns since its last `lean_check` or `lean_edit` (or since its start). When `TURNS_BEFORE_CHECK` (6) turns have passed without one, or when the session has `TURNS_LEFT_TO_CHECK` (2) turns left, this one included, and has made no check, every such tool answers, without being called: "Submit your file now with lean_check (AUX and PROOF, with `sorry` for what is not proved yet): until you do, only lean_check and lean_edit answer." The answer is an error result of the tool, journaled like any other tool answer; a check resets the count and the tools answer again. A session with only `lean_check` and `lean_edit` is unchanged, and so is the prover's system prompt. The tool `previous_attempt` of a cold restart ([runs.md](runs.md#restarts)) explores in the same way. A hole session names its `hole_verdict` as an ending tool (`SessionOptions.endingTools`): it is neither counted nor refused. The guard of `lean.lsp` (8 calls without a check, [lean-lsp.md](lean-lsp.md)) stays; in practice the guard of the turns is the first to answer unless a turn makes several calls (`orchestrator/test/turn-guard.test.ts`).
 
+### Refused checks
+
+Plan change IS5, Ruling 49. A check the harness refuses before Lean runs it is no check: in run 7, 25 of the 283 checks of hole sessions were refused because the
+AUX region held `#check`, `example`, `open`, `import` or a name without the `aux_` prefix, and run 4's sessions spent turns the same way. The session counts
+**refused checks in a row** (`runSession`): a `lean_check` or `lean_edit` whose file the screen refused (the validator's structural checks, a marker line: a
+report with no `leanStatus`, "Refused before Lean ran"), one a line's `beforeCheck` refused ("Not checked (line …)"), and a turn whose exploring tools the
+session refused because a check was due (the answers of [Exploring is not checking](#exploring-is-not-checking) and of the `lean.lsp` guard), counted once for
+the turn however many calls it made. A check the team vetoed is neither counted nor a reset. A check that Lean ran (whatever it said, a timeout included) ends
+the row.
+
+- At the second refused check in a row (`REFUSED_CHECKS_QUOTE`), the answer of that check ends with the **rule that refused it, quoted** (its reasons, or the
+  line's words), that a refused check counts as no progress, and that one more ends the session (`refusedRuleNotice`). This is said **once in a session**; an
+  exploring tool's answer is its rule, whole, every time, so nothing is added to it.
+- At the third (`REFUSED_CHECKS_END`), the session reports a `refused_checks` impasse (`SessionOptions.impasse`, [scheduler.md](scheduler.md#impasses)); the
+  policy table's action is `stop_session`, so the answer ends with "The harness ends this session: 3 checks in a row were refused before Lean ran them."
+  and the session ends after that turn with the stop `refused_checks`, with no request for notes. A prover's session journals the impasse with its attempt
+  (`attempt <id>`, the occurrence), a hole session with its key (`hole session <task>:<n>`), so each session that ends so has its own record; the attempt
+  ends `invalid` (its class is that of its last check, `refused`), and the prover's next session starts as after any other. A hole session that ends so has
+  the verdict `too_hard` (reason `model_said`). Without a reporter (a session built by an older caller) the table's action is taken with nothing journaled.
+- **No progress anywhere.** A refused check adds no count of open holes (`attempt.finished.holes` lists the checks Lean answered: `LEAN_ANSWERS`, `valid`,
+  `sorry` or `lean_error`), no distance to a hole session's `progress` (VL3), no depth to the gate's measure (its class `refused` has depth 0), and to M6 it is
+  never progress nor the session's best state ([guards.md](guards.md)). The frontier and the ladder read claims and blueprints, which a refused check never
+  makes.
+
+A session whose checks Lean runs is unchanged. `orchestrator/test/refused-checks.test.ts` runs it with a simulated workbench and in a run, and
+`hole-session.test.ts` in a hole session; not run against a real Lean or model.
+
+### Oscillation
+
+Plan change IS4, Ruling 49. In run 7 a hole session's error counts went 0, 5, 0, a `sorry` was added to lower them, and all 22 hole sessions ended `too_hard`
+by their turns: a session that goes back and forth spends its turns and the next session starts the same way. With `SessionOptions.oscillation` (set by hole
+sessions only, `hole-session.ts`) `runSession` reads each check that **Lean answered** (`LEAN_ANSWERS`: `valid`, `sorry` or `lean_error`; a check refused before
+Lean (IS5), a timeout or a server error is no check here) as a state, Lean's errors and the `sorry` it reports (`CheckedState`), and orders states by
+`fewerThan`: fewer errors, or as many errors and fewer `sorry` (a closed subgoal). After each such check, `oscillationOf` reads two rules:
+
+- **`sorry` added twice in a row.** The `sorry` count rose at this check and at the one Lean answered before it: `sorry` 0, 1, 2 oscillates at the third
+  check. A single rise is let through: it is how a proof is split into `have … := by sorry` steps (a decomposition step), so `sorry` 1, 4, 3 does not fire
+  this rule. A hole session is told never to write `sorry` outside the given lemmas ([scheduler.md](scheduler.md#hole-sessions-plan-change-ca10)), and the
+  `lean_check` tool asks for `sorry` on what is not proved yet; adding `sorry` again and again to lower the errors is the move of run 7.
+- **No fall in errors.** Over the last `OSCILLATION_WINDOW` (3) checks Lean answered, neither of the two later ones is below the first (`fewerThan`). Error
+  counts 0, 5, 0 and 3, 3, 3 and 2, 4, 3 oscillate; 5, 4, 3 and 3, 5, 2 fall; with no error, a `sorry` count of 3, 2, 1 falls. Comparing with the first of the
+  three, not step by step, is what catches 0, 5, 0, whose last step is a fall. A **decomposition step**, a check with as many errors as the one Lean answered
+  before it and more `sorry`, restarts the window: the three checks count from that one, which is the window's first. So 0 errors with `sorry` 1, 4, 3, 2 does
+  not oscillate (4 is a decomposition step, then 3 and 2 fall below it), 0 errors with `sorry` 0, 1, 2 still stops at the third check by the rule above, and
+  errors 0, 5, 0 with `sorry` 1, 1, 2 still stops (its last step changed the errors, so it is no decomposition step, and 0 errors with 2 `sorry` is not below
+  0 with 1).
+
+A check that accepts the file, that does the line's work (`afterCheck` stops the session), that ends it otherwise (an error, a line, the turn, `stuck`) or that
+comes after the session's limit was set is not read. When a rule holds, the session reports an `oscillation` impasse (`SessionOptions.impasse`, with the
+reason, the error and `sorry` counts of the window and the best state as evidence, [scheduler.md](scheduler.md#impasses)); the policy table's action is
+`stop_session`, so the answer ends with `OSCILLATION_STOP` and the session ends after that turn with the stop `oscillation`, with no request for notes. Its
+result carries `best`: the **best checked state**, the first check with the fewest errors and then the fewest `sorry`, with the regions the model checked
+(before the classical battery touched them). The hole session hands it to M12, which records it and starts the next session on the hole from it, with a
+heuristic card no earlier session on the hole had ([scheduler.md](scheduler.md#a-session-that-oscillates-plan-change-is4)).
+
+**Prover sessions do not use it.** A prover is told to check its skeleton with `sorry` for what is not proved yet (`SUBMIT_NOW`, the `proof` parameter of
+`lean_check`), so a rising `sorry` count is its method, not a sign; M6's `SessionWatch` ([guards.md](guards.md)) already watches its sessions for a strategy that
+makes no Lean progress. The option is generic, so a prover could set it in one line, but none does. A session without the option, and a hole session whose
+errors fall, is unchanged. `orchestrator/test/oscillation.test.ts` runs the rule, a session with a simulated workbench, and a run with three hole sessions and a
+resume; not run against a real Lean or model.
+
 ### The state card
 
 A session that starts on long notes starts on what the model chose to remember. With `RunConfig.stateCard` (plan change CA7; `card.ts` of

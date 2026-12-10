@@ -22,7 +22,7 @@ import { type Redundancy, redundancy } from "@seshat/memory";
 import { type CacheReport, cacheReport } from "./cache-report.ts";
 import { type RoleLine, roleReport } from "./role-report.ts";
 import { type LoopTelemetry, loopTelemetry, renderLoop } from "./loop-telemetry.ts";
-import { type GateReport, gateReport, renderGateReport } from "./gate-report.ts";
+import { type GateReport, gateReport, type ImpasseLine, impasseLines, renderGateReport, renderImpasses } from "./gate-report.ts";
 import { type GraphReport, graphReport, renderGraphReport } from "./graph-report.ts";
 import { type IntakeLine, intakeLines, renderIntake } from "./intake.ts";
 import { frontiersOfEvents, type ProblemFrontier, renderFrontiers } from "./frontier-view.ts";
@@ -134,6 +134,8 @@ export interface RunReport {
    * failure and the strategy. Absent when there was none.
    */
   repeatStops?: string[];
+  /** The impasses of the run (plan change IS0, documentation/scheduler.md, "Impasses"): what was detected and the action taken. Absent when there was none. */
+  impasses?: ImpasseLine[];
   /** The run's budget in rounds (plan change CA8): the rounds that began and the problems parked, with the round and what they had spent. Absent when the run had none. */
   rounds?: { rounds: number; capUsd: number; parked: Array<{ problemId: string; round: number; usd: number }> };
   /**
@@ -712,6 +714,7 @@ export function buildReport(events: readonly HarnessEvent[]): RunReport {
     ...(roleReport(events) !== undefined ? { roles: roleReport(events) as RoleLine[] } : {}),
     ...(repeatStops.length > 0 ? { repeatStops } : {}),
     ...(rotation.rounds > 0 ? { rounds: rotation } : {}),
+    ...(impasseLines(events).length > 0 ? { impasses: impasseLines(events) } : {}),
     ...(retries.requests > 0 ? { retries: { requests: retries.requests, attempts: retries.attempts.size, usd: retries.usd } } : {}),
     sites: siteSpend(events),
     ...(gateReport(events) !== undefined ? { gate: gateReport(events) as GateReport } : {}),
@@ -871,6 +874,7 @@ export function renderRunReport(report: RunReport): string {
             `${report.rounds.parked.length > 0 ? ` (${report.rounds.parked.slice(0, 5).map((p) => `${p.problemId} in round ${p.round} at ${money(p.usd)}`).join("; ")}${report.rounds.parked.length > 5 ? "; and more" : ""})` : ""}.`,
         ]
       : []),
+    ...(report.impasses !== undefined ? [`Impasses (${report.impasses.length}), each a scheduling decision and never a status:`, ...renderImpasses(report.impasses)] : []),
     ...(report.repeatStops !== undefined
       ? [`Sessions ended by the repeat rule (${report.repeatStops.length}): ${report.repeatStops.slice(0, 5).join("; ")}${report.repeatStops.length > 5 ? `; and ${report.repeatStops.length - 5} more` : ""}.`]
       : []),

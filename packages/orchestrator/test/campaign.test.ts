@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { promisify } from "node:util";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { acquireLock, beat, campaignOver, openForAnswers, recordHint, RunSetupError, runCampaign, runShape, shapeProblems, watchCampaign } from "../src/index.ts";
+import type { HarnessEvent } from "@seshat/core";
+import { acquireLock, beat, campaignOver, dryImpasseTurns, endOf, MAX_USAGE_LIMIT_WAITS, openForAnswers, recordHint, RunSetupError, runCampaign, runShape, shapeProblems, usageLimitStreak, waitsForTeam, watchCampaign, type CampaignView } from "../src/index.ts";
 import { certifier } from "./resume-helpers.ts";
 import { check, ofType, say, tempDir } from "./m0-helpers.ts";
 import { campaignConfig, failing, simulatedCampaign } from "./campaign-helpers.ts";
@@ -102,6 +103,60 @@ describe("a campaign", () => {
     assert.ok(changes.length >= 1);
     assert.equal(changes[0]?.data.mode, "cold_restart");
     assert.ok(say("x") !== undefined);
+  });
+
+  it("stops a cold restart that repeats the gate's impasse without spending, which the spend-based guards cannot see", () => {
+    const spent = { usd: 0, inputTokens: 0, outputTokens: 0 };
+    const started = (turn: number): HarnessEvent => ({ type: "turn.started", seq: turn * 10, data: { turn, limit: {}, source: "run", startSpend: spent } }) as unknown as HarnessEvent;
+    const ended = (turn: number, usd: number, kind?: string): HarnessEvent =>
+      ({
+        type: "turn.ended",
+        seq: turn * 10 + 1,
+        data: { runId: "run_1", turn, reason: "impasse", detail: "the gate stopped it", spent: { turn: { ...spent, usd }, run: spent }, minutes: 0, waiting: ["p"], ...(kind !== undefined ? { breakpoint: { kind } } : {}) },
+      }) as unknown as HarnessEvent;
+    assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse")]), 1);
+    assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0, "impasse")]), 2, "two dry impasses in a row: the loop");
+    assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0.01, "impasse")]), 0, "a turn that spent is not dry");
+    assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0, "other")]), 0, "another breakpoint is not the gate's impasse");
+    assert.equal(dryImpasseTurns([started(1), ended(1, 0, "impasse"), started(2), ended(2, 0.01, "impasse"), started(3), ended(3, 0, "impasse")]), 1, "only the turns at the end count");
+    const reasonOnly = (turn: number): HarnessEvent =>
+      ({ type: "turn.ended", seq: turn * 10 + 1, data: { runId: "run_1", turn, reason: "impasse", detail: "the gate stopped it", spent: { turn: spent, run: spent }, minutes: 0, waiting: ["p"] } }) as unknown as HarnessEvent;
+    assert.equal(dryImpasseTurns([started(1), reasonOnly(1)]), 1, "a turn whose impasse is only its reason counts too");
+  });
+
+  it("stops a digest campaign's dry loop, and counts only a consortium as a team that will answer", () => {
+    const spent = { usd: 0, inputTokens: 0, outputTokens: 0 };
+    const started = (human: "digest" | "consortium"): HarnessEvent =>
+      ({ type: "run.started", seq: 1, data: { runId: "run_1", config: { horizon: "campaign", human, consortium: { limit: { usd: 0.1 }, narrative: false } } } }) as unknown as HarnessEvent;
+    const turn = (n: number): HarnessEvent[] => [
+      { type: "turn.started", seq: n * 10, data: { turn: n, limit: {}, source: "run", startSpend: spent } } as unknown as HarnessEvent,
+      {
+        type: "turn.ended",
+        seq: n * 10 + 1,
+        data: { runId: "run_1", turn: n, reason: "impasse", detail: "the gate stopped it", breakpoint: { kind: "impasse" }, spent: { turn: spent, run: spent }, minutes: 0, waiting: ["p"] },
+      } as unknown as HarnessEvent,
+    ];
+    const view = (events: HarnessEvent[]): CampaignView =>
+      ({
+        events,
+        finished: false,
+        runUsd: 1,
+        settings: {},
+        p: { problems: () => [], claim: () => undefined, totalSpend: () => ({ usd: 0 }), turns: () => ({ ended: 2 }) },
+      }) as unknown as CampaignView;
+    const digest = view([started("digest"), ...turn(1), ...turn(2)]);
+    assert.equal(waitsForTeam(digest.events), false, "nobody answers a digest campaign's impasse");
+    assert.equal(endOf(digest, { now: 0 })?.reason, "spiral", "two dry turns in a digest campaign end it, as they do a run with no person");
+    assert.equal(waitsForTeam([started("consortium")]), true, "a consortium's impasse is a question for the team");
+  });
+
+  it("counts the usage-limit turns at the end, and stops after MAX_USAGE_LIMIT_WAITS instead of waiting forever", () => {
+    const spent = { usd: 0, inputTokens: 0, outputTokens: 0 };
+    const ended = (turn: number, reason: string): HarnessEvent =>
+      ({ type: "turn.ended", seq: turn, data: { runId: "run_1", turn, reason, detail: "", spent: { turn: spent, run: spent }, minutes: 0, waiting: [] } }) as unknown as HarnessEvent;
+    assert.equal(usageLimitStreak([ended(1, "usd"), ended(2, "usage_limit"), ended(3, "usage_limit")]), 2);
+    assert.equal(usageLimitStreak([ended(1, "usage_limit"), ended(2, "usd")]), 0, "a turn that ended for another reason starts the count again");
+    assert.equal(MAX_USAGE_LIMIT_WAITS, 24);
   });
 });
 
@@ -222,6 +277,31 @@ describe("the watchdog", () => {
     assert.equal(result.restarts, 3);
     assert.deepEqual(slept, [60_000, 120_000]);
     assert.equal(campaignOver(dir), true);
+  });
+
+  it("does not restart a supervisor a person stopped with SIGTERM", async () => {
+    const dir = join(tempDir("mh-watch-term-"), "run");
+    let starts = 0;
+    const result = await watchCampaign({ dir, run: async () => { starts += 1; return 143; } });
+    assert.equal(result.restarts, 1);
+    assert.equal(starts, 1, "SIGTERM is a person's stop, not a crash");
+  });
+
+  it("gives up after a run of failed restarts that ended no turn, instead of restarting forever", async () => {
+    const dir = join(tempDir("mh-watch-giveup-"), "run");
+    let now = Date.parse("2026-11-01T10:00:00Z");
+    let starts = 0;
+    const slept: number[] = [];
+    const result = await watchCampaign({
+      dir,
+      clock: () => now,
+      sleep: async (ms) => { slept.push(ms); now += ms; },
+      maxFailures: 2,
+      run: async () => { starts += 1; return 1; },
+    });
+    assert.equal(result.restarts, 2);
+    assert.equal(starts, 2);
+    assert.deepEqual(slept, [60_000], "one backoff, then the second failure ends the watch");
   });
 
   it("leaves a live supervisor alone and restarts one whose heartbeat is old", async () => {

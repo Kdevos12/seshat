@@ -1,4 +1,5 @@
 import { type Journal, type Json, newId, type Projection } from "@seshat/core";
+import { isDeclarationName } from "@seshat/lean-search";
 import { INFORMAL_PROOF_KIND, informalProofOfNodes } from "@seshat/memory";
 
 /**
@@ -111,8 +112,12 @@ export const SHORT_PROOF_CHARS = 4000;
 export const MIN_FACT_SHARE = 0.5;
 /** A statement longer than this many characters is not `invest`: its formalization starts large. */
 export const LONG_STATEMENT_CHARS = 1500;
-/** An allowance under this many dollars is small: a problem that would be a `short` try is a `skip`, since a short try has no room in it. */
-export const SMALL_BUDGET_USD = 1;
+/**
+ * An allowance under this many dollars is small: a problem that would be a `short` try is a `skip`. The bound is about one short try's probes (a
+ * probe costs roughly $0.03 to $0.07), not the campaign's whole allowance: a $0.56 campaign can pay for a short try, and the gate's own estimate
+ * refuses one it cannot pay.
+ */
+export const SMALL_BUDGET_USD = 0.1;
 /** A `short` problem may spend this many times the probe's cap in all (a probe with its one extension spends at most three). */
 export const SHORT_PROBES = 3;
 
@@ -148,6 +153,22 @@ export function factShare(facts: readonly string[], hits: readonly string[]): nu
   return facts.length === 0 ? 1 : Math.min(1, hits.length / facts.length);
 }
 
+/**
+ * The facts that name a Mathlib declaration, which `lean.search` can look up. An older answer, or a model that ignores the prompt, may list a short
+ * description instead; a description is not a name, so a search that finds nothing for it says nothing about Mathlib. Reading the two as one made
+ * every prose disproof look like a proof whose lemmas are all missing (the conj58 run: 0 names found for 5 descriptions, and the triage said `skip`).
+ */
+export function factNames(facts: readonly string[]): string[] {
+  const names: string[] = [];
+  for (const fact of facts) {
+    const ticked = /`([^`\n]+)`/.exec(fact)?.[1]?.trim();
+    const plain = fact.trim().replace(/^`+|`+$/g, "");
+    const name = ticked !== undefined && isDeclarationName(ticked) ? ticked : isDeclarationName(plain) ? plain : undefined;
+    if (name !== undefined && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 export function triageProblem(input: TriageInput): TriageResult {
   const bad: string[] = [];
   /** How many of `bad` only say that the proof is long: such a proof is `long` when nothing else is against it. */
@@ -169,19 +190,28 @@ export function triageProblem(input: TriageInput): TriageResult {
       tooLong += 1;
     }
     if (proof.facts.length > 0) {
-      if (input.searched === false) notInvest.push(`${proof.facts.length} Mathlib fact(s) were not looked up (no lean.search)`);
-      else {
-        const share = factShare(proof.facts, proof.hits);
-        if (share < MIN_FACT_SHARE) bad.push(`${proof.hits.length} name(s) found for ${proof.facts.length} Mathlib fact(s): under half are in Mathlib`);
-        else if (share < 1) notInvest.push(`${proof.hits.length} name(s) found for ${proof.facts.length} Mathlib fact(s): not all are in Mathlib`);
+      const names = factNames(proof.facts);
+      const described = proof.facts.length - names.length;
+      if (names.length === 0) {
+        // A short description is not a declaration name: `lean.search` cannot say whether Mathlib has it, so it is no evidence against the proof.
+        notInvest.push(`${described} fact(s) are descriptions, not Mathlib declaration names: lean.search cannot judge them`);
+      } else {
+        if (input.searched === false) notInvest.push(`${names.length} Mathlib name(s) were not looked up (no lean.search)`);
+        else {
+          const share = factShare(names, proof.hits);
+          if (share < MIN_FACT_SHARE) bad.push(`${proof.hits.length} name(s) found for ${names.length} Mathlib name(s): under half are in Mathlib`);
+          else if (share < 1) notInvest.push(`${proof.hits.length} name(s) found for ${names.length} Mathlib name(s): not all are in Mathlib`);
+        }
+        if (described > 0) notInvest.push(`${described} of ${proof.facts.length} fact(s) are descriptions, not names: lean.search cannot judge them`);
       }
     }
   }
   if (input.statementChars !== undefined && input.statementChars > LONG_STATEMENT_CHARS) notInvest.push(`the statement has ${input.statementChars} characters, over ${LONG_STATEMENT_CHARS}`);
   if (input.plausible === "counterexample") notInvest.push("plausible found a counterexample: the statement is probably false, and a refutation is a short try");
   if (input.firstCases?.differs === true) notInvest.push(`the first cases differ on one of ${input.firstCases.rows} row(s): the statement is probably false, and a refutation is a short try`);
-  // A proof over the short limits, otherwise accepted, with at least half its facts looked up and found, under `longProof` and with room in the allowance: `long`.
-  const factsFound = proof !== undefined && (proof.facts.length === 0 || (input.searched !== false && factShare(proof.facts, proof.hits) >= MIN_FACT_SHARE));
+  // A proof over the short limits, otherwise accepted, with at least half its named facts looked up and found, under `longProof` and with room in the allowance: `long`.
+  const names = proof === undefined ? [] : factNames(proof.facts);
+  const factsFound = proof !== undefined && (proof.facts.length === 0 || (names.length > 0 && input.searched !== false && factShare(names, proof.hits) >= MIN_FACT_SHARE));
   if (tooLong > 0 && tooLong === bad.length && factsFound && input.longUsd !== undefined && (input.budgetUsd === undefined || input.budgetUsd >= input.longUsd)) {
     return { class: "long", reasons: [...bad, ...notInvest, `the allowance is at least $${input.longUsd}: a long try, which the gate follows by the frontier's growth`] };
   }

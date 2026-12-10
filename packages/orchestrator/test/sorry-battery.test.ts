@@ -142,6 +142,56 @@ describe("in a session", () => {
     const answers = result.messages.flatMap((m) => ("role" in m && m.role === "toolResult" ? m.content.map((c) => (c.type === "text" ? c.text : "")) : []));
     assert.match(answers[0] ?? "", /The harness checked the completed file: Lean accepts it, with no `sorry`\. The session ends here\./);
   });
+
+  it("runs before the lines judge the check: a line that stops the session keeps what the battery closed, and sees how many", async () => {
+    const { models, faux } = fauxModels();
+    faux.setResponses([check("A sorry\nB sorry"), say("Never asked.")]);
+    const lean = new FakeLean();
+    const seen: Array<{ closed: number; completed: boolean } | undefined> = [];
+    const workbench = { check: async (s: Submission) => ({ report: report(2, { checked: render(s) }), accepted: false }) } as unknown as Workbench;
+    const result = await runSession({
+      models, model: faux.getModel(), thinkingLevel: "off", systemPrompt: "s", prompt: "p", workbench, attemptId: "att_x", actor: "prover:p1",
+      limits: { turns: 10, contextTokens: 100_000 }, ledger: new Ledger(), signal: new AbortController().signal, wrapUp: false,
+      sorryBattery: (sub: Submission, rep: ValidationReport, sig?: AbortSignal) => closeSorries(deps(lean), sub, rep, sig),
+      lines: {
+        afterCheck: async (c) => {
+          seen.push(c.battery);
+          // The lines read the model's own check, not the file the battery changed.
+          assert.deepEqual(c.submission, { aux: "", proof: "A sorry\nB sorry" });
+          return { line: "M6", reason: "a guard stops it" };
+        },
+      },
+    });
+    assert.deepEqual(seen, [{ closed: 1, completed: false }]);
+    assert.equal(result.stop, "line:M6");
+    assert.deepEqual(result.submission, { aux: "", proof: "A omega\nB sorry" });
+  });
+
+  it("does not let a line's stop replace a file the battery completed", async () => {
+    const { models, faux } = fauxModels();
+    faux.setResponses([check("A sorry"), say("Never asked.")]);
+    const lean = new FakeLean();
+    const seen: Array<{ closed: number; completed: boolean } | undefined> = [];
+    const workbench = {
+      check: async (s: Submission) => {
+        const n = (s.proof.match(/sorry/g) ?? []).length;
+        return n === 0 ? { report: report(0, { verdict: "valid", holes: false, leanStatus: "valid", checked: render(s) }), accepted: true } : { report: report(n, { checked: render(s) }), accepted: false };
+      },
+    } as unknown as Workbench;
+    const result = await runSession({
+      models, model: faux.getModel(), thinkingLevel: "off", systemPrompt: "s", prompt: "p", workbench, attemptId: "att_x", actor: "prover:p1",
+      limits: { turns: 10, contextTokens: 100_000 }, ledger: new Ledger(), signal: new AbortController().signal, wrapUp: false,
+      sorryBattery: (sub: Submission, rep: ValidationReport, sig?: AbortSignal) => closeSorries(deps(lean), sub, rep, sig),
+      lines: {
+        afterCheck: async (c) => {
+          seen.push(c.battery);
+          return { line: "M6", reason: "a guard stops it" };
+        },
+      },
+    });
+    assert.deepEqual(seen, [{ closed: 1, completed: true }]);
+    assert.equal(result.stop, "solved");
+  });
 });
 
 describe("the arm, the journal and the report", () => {
@@ -165,4 +215,5 @@ describe("the arm, the journal and the report", () => {
     assert.deepEqual(tally, { attempts: 2, tried: 5, closed: 1 });
     assert.match(renderSorryBatteryTally(tally as never), /^sorry closed by the harness: 1 of 5/);
   });
+
 });

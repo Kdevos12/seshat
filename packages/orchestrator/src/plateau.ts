@@ -210,3 +210,14 @@ export function spiralOf(events: readonly HarnessEvent[], scores: readonly TurnS
   }
   return turns >= SPIRAL_CYCLES * PLATEAU_MODES.length ? { turns, usd } : undefined;
 }
+
+/**
+ * The proportional stop (IS6): the dollars spent since the frontier last grew, once they reach `share` of the campaign's dollar cap. It counts every turn
+ * since the growth, in a plateau mode or not, so a small cap is not spent waiting for ten turns; with a large cap the cycle rule of `spiralOf` comes first.
+ * Nothing without a cap.
+ */
+export function proportionalPlateau(scores: readonly TurnScore[], capUsd: number | undefined, share: number): { usd: number; capUsd: number } | undefined {
+  if (capUsd === undefined || !(capUsd > 0)) return undefined;
+  const usd = dryUsd(scores);
+  return usd >= share * capUsd - 1e-9 ? { usd, capUsd } : undefined;
+}

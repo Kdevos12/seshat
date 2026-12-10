@@ -36,8 +36,22 @@ describe("variants", () => {
     const negation = await createVariant(w.memory, { from: base, relation: "negation" });
     assert.equal(w.memory.claim(negation.claimId)?.statement, ": ¬ (∀ (n : ℕ), n + 0 = n)");
     assert.deepEqual([negation.edge.kind, negation.edge.from, negation.edge.to], ["negation_of", negation.claimId, [base]]);
-    // `Iff.rfl` proves it: the two sides are the same proposition.
-    assert.equal(negation.edge.link?.statement, ": (¬ (∀ (n : ℕ), n + 0 = n)) ↔ ¬ (∀ (n : ℕ), n + 0 = n)");
+    // `Iff.rfl` proves it: one proposition, written once in a `let`, so the universes are shared.
+    assert.equal(negation.edge.link?.statement, ": let Q := (∀ (n : ℕ), n + 0 = n); ¬Q ↔ ¬Q");
+    w.close();
+  });
+
+  it("close a negation over the header's section variables, inside the negation, and link it with a `let`", async () => {
+    const w = world();
+    const header = "import Mathlib\n\nvariable {α : Type*} [Fintype α] (G : SimpleGraph α)\n";
+    const base = (await w.memory.ensureClaim({ statement: "(hG : G.Connected) : G.IsConnected", origin: "test", header, kind: "formal" })).claimId;
+    const negation = await createVariant(w.memory, { from: base, relation: "negation" });
+    const closed = "(∀ {α : Type*} [Fintype α] (G : SimpleGraph α), ∀ (hG : G.Connected), G.IsConnected)";
+    assert.equal(w.memory.claim(negation.claimId)?.statement, `: ¬ ${closed}`);
+    // The statement is `∀ G, ¬ ...`, never the stronger `¬ ∀ G, ...`; the header may keep the
+    // variables, which the statement's own binders shadow.
+    assert.equal(w.memory.claim(negation.claimId)?.header, header);
+    assert.equal(negation.edge.link?.statement, `: let Q := ${closed}; ¬Q ↔ ¬Q`);
     w.close();
   });
 
