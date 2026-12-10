@@ -1780,11 +1780,14 @@ async function execute(o: RunOptions, resume?: RecordedRun): Promise<RunResult> 
       };
 
       // The informal proof first (PA13, NL2, AL1, AL2): once per problem, before the lines and the provers. A problem whose node exists does not run it again; a loop
-      // that was cut mid-way (no node) is run again from its start. The result is a hint of the claim: no status changes.
+      // that was cut mid-way (no node), or that the budget gate ended (a few times at most, `hasInformalProof`), is run again from its start. The result is a hint
+      // of the claim: no status changes.
       if (config.informalFirst !== undefined && !adopted && !hasInformalProof(journal.projection, claimId, entry.id)) {
         const settings = informalSettings(config.informalFirst);
         try {
-          if (resume !== undefined) log(`${entry.fullName}: the informal proof has no record in the journal: its loop is run again from its start`);
+          const gatedBefore = journal.projection.nodes(INFORMAL_PROOF_KIND, claimId).some((node) => (node.data as { problemId?: unknown }).problemId === entry.id);
+          if (gatedBefore) log(`${entry.fullName}: the budget gate ended the informal proof's last loop before an acceptance: it is run again`);
+          else if (resume !== undefined) log(`${entry.fullName}: the informal proof has no record in the journal: its loop is run again from its start`);
           const planner = roleBook?.has("planner") === true ? roleBook.use("planner") : undefined;
           const verifier = roleBook?.has("verifier") === true ? roleBook.use("verifier") : undefined;
           const informalCases = await casesOnce();
