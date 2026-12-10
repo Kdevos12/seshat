@@ -129,6 +129,14 @@ start. The server's memory grows with use ([lean.md](lean.md#memory-of-the-lean-
 warns when it passes 8 GB. Every value can be set in `.env` (`LEAN_SERVER_MAX_REPLS`,
 `LEAN_SERVER_MAX_REPL_USES`, `LEAN_SERVER_MAX_REPL_MEM`, `LEAN_SERVER_PORT`).
 
+For a long run (a campaign of hours or days), start it with `scripts/kimina.sh --watch`. The server's
+own Python process has been seen to leak (12.6 GB in 20 minutes on one conjecture's checks), which
+`MAX_REPL_MEM` does not bound: the watch restarts the server when it dies or when that process holds
+more than `LEAN_SERVER_WATCH_RSS_MB` (default a quarter of the machine's memory, at least 4096),
+checked every `LEAN_SERVER_WATCH_SEC` seconds (30), and gives up after five deaths in a row within a
+minute of a start. A check in flight during a restart fails as Lean being unreachable, and the
+session goes on. Ctrl-C stops the server with the watch.
+
 ### 4. The sandbox
 
 ```sh
@@ -180,7 +188,7 @@ Each one is a capability behind the registry: a run uses it when it is there and
 |---|---|
 | `doctor`: no model credentials, though the key is in `.env` | the variable's name: `DEEPSEEK_API_KEY`, not `DEEPSEEK_API`; and the command must be started as `pnpm harness`, from the repository |
 | `doctor`: Kimina does not answer, or answers 401 | `scripts/kimina.sh` is not running, or the two `LEAN_SERVER_API_KEY` differ |
-| Lean checks time out, "No available REPLs" | the server filled the memory: restart `scripts/kimina.sh`, lower `LEAN_SERVER_MAX_REPLS` to 1 |
+| Lean checks time out, "No available REPLs" | the server filled the memory: restart `scripts/kimina.sh` (or run it with `--watch`), lower `LEAN_SERVER_MAX_REPLS` to 1 |
 | Kimina's REPL does not start | `LEAN_SERVER_MAX_REPL_MEM` below 12G |
 | Proofs stay `computed` | no sandbox: install bubblewrap and run `pnpm harness doctor` |
 | `lean-env build` stops | it prints the end of the failing command; a network error during Mathlib's cache is retried by running it again |

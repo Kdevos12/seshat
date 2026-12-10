@@ -5,7 +5,8 @@ import type { HarnessEvent } from "@seshat/core";
 import { INFORMAL_PROOF_KIND, informalProofOfNodes, informalSection } from "@seshat/memory";
 import type { Llm } from "@seshat/lines";
 import { withJson } from "@seshat/lines";
-import { checkInformalFirst, informalSettings, lookupFacts, runInformalLoop, splitProof } from "../src/informal.ts";
+import { checkInformalFirst, hasInformalProof, INFORMAL_GATE_RETRIES, informalSettings, lookupFacts, runInformalLoop, SITE_INFORMAL_GENERATE, SITE_INFORMAL_VERIFY, splitProof } from "../src/informal.ts";
+import type { Projection } from "@seshat/core";
 import { createM12Line } from "@seshat/scheduler";
 import { BP_AUX, BP_PROOF, blueprintAnswer } from "./blueprint-helpers.ts";
 import { check, DemoLean, demoResume, demoRun, killedAt, ofType, say } from "./m0-helpers.ts";
@@ -275,10 +276,10 @@ describe("the informal loop, alone", () => {
   const base = { statement: "(n : ℕ) : n + 0 = n", signal: new AbortController().signal, estimateUsd: 0.01 };
   const json = (v: string, findings: string[] = v === "correct" ? ["The induction step holds."] : []) => JSON.stringify({ verdict: v, findings });
 
-  it("is asked of the gate before every call, and a skip ends the loop with what it has", async () => {
+  it("is asked of the gate before every call but a text's first verification, and a skip ends the loop with what it has", async () => {
     const { llm, requests } = scripted([PROOF_A, json("correct"), json("correct"), json("correct")]);
     const asked: number[] = [];
-    // The gate lets two calls through (the generation and the first verification) and skips the third.
+    // The gate lets the round (the generation, whose ask covers the first verification) and the second pass through, and skips the third pass.
     const outcome = await runInformalLoop({
       ...base,
       llm,
@@ -291,10 +292,21 @@ describe("the informal loop, alone", () => {
     assert.equal(outcome.stop, "gate");
     assert.equal(outcome.accepted, false);
     assert.equal(outcome.detail, "the gate: no room");
-    assert.equal(requests.length, 2);
+    assert.deepEqual(requests.map((r) => r.site), [SITE_INFORMAL_GENERATE, SITE_INFORMAL_VERIFY, SITE_INFORMAL_VERIFY]);
     assert.deepEqual(asked, [0.01, 0.01, 0.01]);
     assert.equal(outcome.proof, PROOF_A, "the last proof is kept, not accepted");
-    assert.equal(outcome.passes, 1);
+    assert.equal(outcome.passes, 2);
+  });
+
+  it("verifies a written text once even when the gate would skip the call (conj58-refute-4)", async () => {
+    const { llm, requests } = scripted([PROOF_A, json("correct")]);
+    let asked = 0;
+    // The gate launches the generation and would skip every later call: the text it paid for is still judged once.
+    const outcome = await runInformalLoop({ ...base, llm, settings: { passes: 1, rounds: 2 }, ask: async () => (++asked === 1 ? { action: "launch", reason: "ok" } : { action: "skip", reason: "the prior's draw" }) });
+    assert.equal(asked, 1, "the first verification is not asked of the gate");
+    assert.deepEqual(requests.map((r) => r.site), [SITE_INFORMAL_GENERATE, SITE_INFORMAL_VERIFY]);
+    assert.equal(outcome.accepted, true);
+    assert.equal(outcome.stop, "accepted");
   });
 
   it("is skipped from the start: no call is made and no proof exists", async () => {
@@ -435,5 +447,23 @@ describe("an informal disproof, journaled (direction)", () => {
   it("records no direction for a proof: a node of the proof direction reads as one of an older run", async () => {
     const { events } = await run([gen(PROOF_A), correct(), correct(), correct(), ...failingProver()]);
     assert.equal("direction" in nodeData(events), false);
+  });
+});
+
+describe("hasInformalProof", () => {
+  const projection = (stops: Array<{ stop: string; accepted?: boolean; problemId?: string }>): Projection =>
+    ({ nodes: (kind: string) => (kind === INFORMAL_PROOF_KIND ? stops.map((d, k) => ({ node_id: `n${k}`, data: { problemId: "p", accepted: false, passes: 0, ...d } })) : []) }) as unknown as Projection;
+
+  it("is false with no node, true once a loop ended by acceptance, the cap or a failure", () => {
+    assert.equal(hasInformalProof(projection([]), "c", "p"), false);
+    for (const stop of ["accepted", "rounds", "failed"]) assert.equal(hasInformalProof(projection([{ stop, accepted: stop === "accepted" }]), "c", "p"), true, stop);
+  });
+
+  it("leaves a loop the gate ended to run again, a few times at most", () => {
+    assert.equal(hasInformalProof(projection([{ stop: "gate" }]), "c", "p"), false, "the gate said not now: the next start runs it again");
+    const many = Array.from({ length: INFORMAL_GATE_RETRIES }, () => ({ stop: "gate" }));
+    assert.equal(hasInformalProof(projection(many), "c", "p"), true, "after the retries the last end stands");
+    assert.equal(hasInformalProof(projection([{ stop: "gate" }, { stop: "rounds" }]), "c", "p"), true, "a later loop that ran its course is the result");
+    assert.equal(hasInformalProof(projection([{ stop: "gate", problemId: "other" }]), "c", "p"), false, "another problem's node is not this one's");
   });
 });

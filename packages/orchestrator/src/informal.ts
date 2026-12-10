@@ -231,7 +231,7 @@ export interface InformalLoopOptions {
   doc?: string;
   firstCases?: { title: string; text: string };
   sketch?: { by: string; text: string };
-  /** The problem's budget gate, asked before every call; a skip ends the loop. */
+  /** The problem's budget gate, asked before every call but a text's first verification (its round's ask covers it); a skip ends the loop. */
   ask?: (estimateUsd: number) => Promise<{ action: "launch" | "skip"; reason: string }>;
   /** What the gate is told a call costs, in dollars. */
   estimateUsd: number;
@@ -260,7 +260,8 @@ const VERDICT_SCHEMA = {
 /**
  * The loop (AL1): generate; verify the final text in a fresh call; `correct` counts one pass and the proof is accepted after `passes` of them in a row;
  * `fixable` goes, with its findings, to a revision whose answer is verified again; `wrong` starts a fresh generation that is told only that an earlier
- * approach failed and why, in a line. At most `rounds` generate-or-revise calls. Every call is asked of the gate first, and a skip ends the loop.
+ * approach failed and why, in a line. At most `rounds` generate-or-revise calls. Every call is asked of the gate first, and a skip ends the loop, except
+ * a text's first verification, which its round's ask covers.
  * A call that fails ends it too, with the last proof kept and not accepted.
  *
  * The model checks itself (IS2): once the loop has had `selfCheckAfter` `wrong` verdicts, a text that reaches `passes` is a `self_check` impasse, and
@@ -342,9 +343,14 @@ export async function runInformalLoop(o: InformalLoopOptions): Promise<InformalO
       return failure(error) as InformalOutcome;
     }
     streak = 0;
+    // The round's ask covers its text's first verification: a text written and never judged is the waste the gate is there to avoid (conj58-refute-4:
+    // a disproof built on the person's sketch was written, then its verification skipped on the prior's draw, and nothing judged it again). Later
+    // passes of the same text are asked of the gate.
+    let judged = false;
     for (;;) {
-      const skippedVerify = await gated();
+      const skippedVerify = judged ? await gated() : undefined;
       if (skippedVerify !== undefined) return end("gate", skippedVerify);
+      judged = true;
       let verdict: Verdict;
       let found: string[];
       try {
@@ -628,9 +634,23 @@ export function recordInformalProof(
   return nodeId;
 }
 
-/** Whether the problem's claim already has the node: a problem that has it does not run the loop again; one cut mid-way runs it again. */
+/** The informal loops of a problem the budget gate may end (`stop: "gate"`, not accepted) and still leave the loop to run again at a later start. */
+export const INFORMAL_GATE_RETRIES = 3;
+
+/**
+ * Whether the problem's claim already has its informal result: a problem that has it does not run the loop again; one cut mid-way (no node) runs it
+ * again. A loop the budget gate ended without an acceptance is no result: the gate said "not now", not "wrong", so the next start of the problem (a
+ * campaign's next turn, a resume) runs it again, up to `INFORMAL_GATE_RETRIES` such ends, after which the last one stands.
+ */
 export function hasInformalProof(p: Projection, claimId: string, problemId: string): boolean {
-  return p.nodes(INFORMAL_PROOF_KIND, claimId).some((node) => (node.data as { problemId?: unknown }).problemId === problemId);
+  const own = p.nodes(INFORMAL_PROOF_KIND, claimId).filter((node) => (node.data as { problemId?: unknown }).problemId === problemId);
+  const gated = (node: (typeof own)[number]): boolean => {
+    const d = node.data as { stop?: unknown; accepted?: unknown };
+    return d.stop === "gate" && d.accepted !== true;
+  };
+  const last = own.at(-1);
+  if (last === undefined) return false;
+  return !gated(last) || own.filter(gated).length >= INFORMAL_GATE_RETRIES;
 }
 
 /**

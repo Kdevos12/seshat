@@ -176,10 +176,11 @@ describe("a disproof's counterexample, computed before its acceptance (IS2)", ()
       llm,
       settings: { passes: 1, rounds: 1 },
       compute: tool,
-      ask: async () => ({ action: ++asked < 3 ? "launch" : "skip", reason: "the estimate is over the rule's share" }),
+      ask: async () => ({ action: ++asked < 2 ? "launch" : "skip", reason: "the estimate is over the rule's share" }),
     });
-    // The verifier passed the disproof; the optional computation was skipped by the gate, which is no reason to annul it.
-    assert.equal(asked, 3);
+    // The verifier passed the disproof (its first verification is covered by the generation's ask); the optional computation was skipped by the gate,
+    // which is no reason to annul it.
+    assert.equal(asked, 2);
     assert.equal(outcome.accepted, true);
     assert.equal(outcome.stop, "accepted");
     assert.equal(outcome.direction, "disproof");
