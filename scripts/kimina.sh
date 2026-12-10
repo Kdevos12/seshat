@@ -5,7 +5,20 @@
 #
 # Every setting can be overridden from the environment or from .env: LEAN_SERVER_MAX_REPLS,
 # LEAN_SERVER_MAX_REPL_USES, LEAN_SERVER_MAX_REPL_MEM, LEAN_SERVER_PORT, SESHAT_KIMINA_DIR.
+#
+# scripts/kimina.sh --watch keeps the server up for long runs: it restarts the server when it dies or
+# when the server's own process (not its Lean REPLs, which MAX_REPL_MEM bounds) holds more than
+# LEAN_SERVER_WATCH_RSS_MB of memory (default: a quarter of the machine's, at least 4096), checked
+# every LEAN_SERVER_WATCH_SEC seconds (default 30). Its Python process has been seen to leak (12.6 GB
+# in 20 minutes on one conjecture's checks). Five deaths in a row within a minute of a start end it.
 set -euo pipefail
+
+WATCH=0
+case "${1:-}" in
+  --watch) WATCH=1 ;;
+  "") ;;
+  *) echo "usage: scripts/kimina.sh [--watch]" >&2; exit 2 ;;
+esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT/.env" ]; then set -a; . "$ROOT/.env"; set +a; fi
@@ -38,4 +51,36 @@ echo "Kimina on http://$LEAN_SERVER_HOST:$LEAN_SERVER_PORT, project $LEAN_SERVER
 echo "REPLs $LEAN_SERVER_MAX_REPLS, recycled every $LEAN_SERVER_MAX_REPL_USES uses, $LEAN_SERVER_MAX_REPL_MEM each"
 cd "$KIMINA_DIR"
 PY="$KIMINA_DIR/.venv/bin/python"; [ -x "$PY" ] || PY=python3
-exec "$PY" -m server
+[ "$WATCH" = 1 ] || exec "$PY" -m server
+
+# The watch. The server runs in a process group of its own, so a restart takes its REPLs with it.
+limit_mb=$(( total_mb / 4 )); [ "$limit_mb" -lt 4096 ] && limit_mb=4096
+limit_mb="${LEAN_SERVER_WATCH_RSS_MB:-$limit_mb}"
+interval="${LEAN_SERVER_WATCH_SEC:-30}"
+echo "Watching: restart when the server dies or holds more than $limit_mb MB, checked every $interval s"
+child=""; started=0; quick=0
+note() { echo "$(date -Is) kimina watch: $*"; }
+halt() {
+  [ -n "$child" ] || return 0
+  kill -TERM -- "-$child" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+  kill -KILL -- "-$child" 2>/dev/null || true
+  wait "$child" 2>/dev/null || true
+  child=""
+}
+start() { setsid "$PY" -m server & child=$!; started=$(date +%s); note "started, pid $child"; }
+trap 'note "stopping"; halt; exit 0' INT TERM
+start
+while true; do
+  sleep "$interval" & wait $! || true
+  if ! kill -0 "$child" 2>/dev/null; then
+    wait "$child" 2>/dev/null || true
+    if [ $(( $(date +%s) - started )) -lt 60 ]; then quick=$(( quick + 1 )); else quick=0; fi
+    [ "$quick" -ge 5 ] && { note "the server died 5 times in a row within a minute of its start: giving up"; exit 1; }
+    note "the server is gone: restarting"; child=""; start; continue
+  fi
+  rss_kb=$(awk '/^VmRSS/ {print $2}' "/proc/$child/status" 2>/dev/null || echo 0)
+  if [ "${rss_kb:-0}" -gt $(( limit_mb * 1024 )) ]; then
+    note "the server holds $(( rss_kb / 1024 )) MB, over $limit_mb MB: restarting"; quick=0; halt; start
+  fi
+done

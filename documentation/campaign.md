@@ -215,6 +215,9 @@ detached does not. Neither runs the watchdog: `harness campaign --watch RUN_DIR`
   same bound covers a usage limit thrown before a turn begins, which writes no `turn.ended`. A refusal that a
   retry cannot cure (a balance, a key) is not one: it stops the run as before.
 
+- **The Lean server.** The watch keeps the supervisor up, not Kimina: for a long campaign start the server with
+  `scripts/kimina.sh --watch`, which restarts it when it dies or leaks ([install.md](install.md#3-the-kimina-lean-server)).
+
 An example, not installed: a systemd user unit (`~/.config/systemd/user/seshat-campaign.service`),
 
 ```ini
