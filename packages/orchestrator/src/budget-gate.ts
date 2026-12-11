@@ -394,7 +394,8 @@ export class BudgetGate {
 
   /**
    * After a probe: whether its session was cut by the probe's own cap, while it was still working (the attempt ended for want of budget, and
-   * what the task spent reached the cap) after at least one Lean check, with no Lean progress to show for it. Then the probe has told the
+   * what the task spent reached the cap), with no Lean progress to show for it, whether or not it had made a Lean check yet (fib-calB-1: a
+   * model that thought for the whole cap and was cut as it called its first tool had told the gate nothing either). Then the probe has told the
    * gate nothing and gets one extension, journaled as a second `probe` row of the wave with the reason in words (no new field): the
    * cap of the new probe ledger is twice the probe's. At most one per problem. Undefined: no extension.
    */
@@ -407,12 +408,12 @@ export class BudgetGate {
     if (this.probeSpentUsd(who.taskId) < who.capUsd * (1 - 1e-9)) return undefined;
     const ids = new Set(attempts.map((a) => a.attempt_id));
     const checks = projection.validationsOfProblem(this.o.problemId).filter((v) => v.attempt_id !== null && ids.has(v.attempt_id)).length;
-    if (checks < 1 || this.progress() !== undefined) return undefined;
+    if (this.progress() !== undefined) return undefined;
     const state = this.state();
     const extensionUsd = 2 * who.capUsd;
     const verdict = probeVerdict({ estimateUsd: this.sessionUsd(), rung: this.o.rung() }, state, this.o.settings);
     this.write(
-      { ...verdict, share: Math.min(1, 2 * this.o.settings.probeFraction), reason: `the probe was cut by its cap after ${checks} Lean check${checks === 1 ? "" : "s"}: one extension of ${extensionUsd.toFixed(4)} dollars` },
+      { ...verdict, share: Math.min(1, 2 * this.o.settings.probeFraction), reason: `the probe was cut by its cap ${checks === 0 ? "before its first Lean check" : `after ${checks} Lean check${checks === 1 ? "" : "s"}`}: one extension of ${extensionUsd.toFixed(4)} dollars` },
       { prover: "p1", session: last.iteration + 1 },
     );
     return { capUsd: extensionUsd };
