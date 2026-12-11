@@ -61,7 +61,7 @@ with comments kept (a file has docstrings) and the header apart. A text the scre
 **Prose is formalized, shown and signed before any spend.** The cheapest model with a price makes a Lean
 statement of your words (the induction path: `formalizeHypothesis`, whose answer goes through the strict
 screen that every model-written statement goes through). The harness then shows you your words next to the
-Lean statement, tries the statement in Lean on its first ten numbers (a refuted case is said; the statement
+Lean statement, tries the statement in Lean on its first ten numbers, under the file's own imports and the definitions above the target (a refuted case is said; the statement
 probably does not mean what you meant) and asks whether cheap automation proves it (then it is trivial as
 written). You answer `y`, or the run does not start (`--yes` answers for you; without a terminal and without
 `--yes` the answer is no). The signature is a `statement.signed` event, written by `human:NAME`

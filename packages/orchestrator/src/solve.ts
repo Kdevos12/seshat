@@ -417,10 +417,13 @@ export async function solve(o: SolveOptions): Promise<SolveResult> {
   let testLemmasResult: TestLemmas | undefined;
   let trivial: { by: string } | undefined;
   if ((mode === "prose" || o.intake?.hygiene === true) && o.checker !== undefined) {
+    // The statement is read under the file's own prefix (its imports and the definitions above the target), as the run reads it: under the bare
+    // header a file's own definitions are unknown (fib-calB-1: "Unknown identifier `IsFibonacciTriangle`").
+    const prefix = prepareSketch(toPlainHeader(lean.source), lean.fullName).prefix;
     try {
-      testLemmasResult = await testLemmas(o.checker, header, problem.entry.statement, 10, o.signal !== undefined ? { signal: o.signal } : {});
+      testLemmasResult = await testLemmas(o.checker, prefix, problem.entry.statement, 10, o.signal !== undefined ? { signal: o.signal } : {});
       if (testLemmasResult.result === "failed") notes.push(`Lean's \`decide\` refutes this statement on case ${testLemmasResult.failedAt}: it probably does not say what you mean`);
-      const probe = await cheapTactics(o.checker)(problem.entry.statement, header, o.signal);
+      const probe = await cheapTactics(o.checker)(problem.entry.statement, prefix, o.signal);
       if (probe.trivial) {
         trivial = { by: probe.by ?? "cheap tactics" };
         notes.push("cheap automation closes this statement: it is trivial as written");

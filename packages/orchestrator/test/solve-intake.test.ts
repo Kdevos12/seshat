@@ -88,6 +88,15 @@ describe("harness solve --tool and --auto-tool", () => {
 });
 
 describe("the intake of a solve is proportionate and does not repeat", () => {
+  it("reads the first cases under the file's own definitions, not the bare header (fib-calB-1)", async () => {
+    const file = "import Mathlib\n\ndef demoZero : ℕ := 0\n\ntheorem demo_own_def (n : ℕ) : n + demoZero = n := by\n  sorry\n";
+    const own = base({ statement: file, intake: { hygiene: true } }, [check("exact trivial_proof")]);
+    await solve(own.o);
+    const probes = own.lean.calls.filter((c) => /@m11_stmt \d+ := by decide/.test(c.code));
+    assert.ok(probes.length > 0, "the test lemmas ran");
+    assert.ok(probes.every((c) => c.code.includes("def demoZero")), "every first-case file has the file's definition above the statement");
+  });
+
   it("runs the test lemmas once: the intake reuses the ones solve ran for the signature", async () => {
     const once = base({ intake: { hygiene: true } }, [check("exact trivial_proof")]);
     await solve(once.o);
