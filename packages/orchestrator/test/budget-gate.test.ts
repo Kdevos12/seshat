@@ -13,7 +13,7 @@ import { assertSound, certifier } from "./resume-helpers.ts";
 import { createM12Line } from "@seshat/scheduler";
 import type { Line } from "@seshat/lines";
 import { m12Answer } from "./m12-helpers.ts";
-import { check, DemoLean, demoBench, demoResume, demoRun, killedAt, ofType, say } from "./m0-helpers.ts";
+import { call, check, DemoLean, demoBench, demoResume, demoRun, killedAt, ofType, say } from "./m0-helpers.ts";
 
 const gates = (events: readonly HarnessEvent[]) => ofType(events, "budget.gated").map((e) => e.data);
 const summary = (events: readonly HarnessEvent[]) => gates(events).map((g) => `${g.site}:${g.action}:${g.by}`);
@@ -183,6 +183,14 @@ describe("the budget gate: before a session", () => {
       assert.ok(spent(events) <= 0.3 + 0.2, `the probe spent ${spent(events)}`);
     });
 
+    it("runs it for a probe cut before its first Lean check (fib-calB-1: the whole cap went on thinking)", async () => {
+      const { events, result } = await demoRun({ responses: [call("previous_attempt", {}), check("exact trivial_proof")], pricePerMillion: PRICE, config });
+      assert.deepEqual(summary(events), ["wave:probe:probe", "wave:probe:probe"]);
+      assert.match(gates(events)[1]?.reason ?? "", /^the probe was cut by its cap before its first Lean check: one extension of 0\.2000 dollars/);
+      assert.deepEqual(ofType(events, "attempt.finished").map((a) => [a.data.outcome, a.data.checks]), [["budget_exhausted", 0], ["valid", 1]]);
+      assert.equal(result.problems[0]?.outcome, "candidate");
+    });
+
     it("gives none to a probe whose session ended because the model stopped", async () => {
       const { events } = await demoRun({ responses: [check("bad"), say("notes")], config });
       assert.deepEqual(summary(events), ["wave:probe:probe", "wave:skip:progress"]);
@@ -190,8 +198,10 @@ describe("the budget gate: before a session", () => {
     });
 
     it("gives none to a probe that made Lean progress: the gate widens it", async () => {
-      const { events } = await demoRun({ responses: [check("sorry"), say("notes"), ...bad(6)], pricePerMillion: PRICE, config: { ...config, gate: { ...config.gate, share: { wave: 1, session: 1 } } } });
+      // A check that types every step and leaves a hole is Lean progress; the session ends by the model, under its cap.
+      const { events } = await demoRun({ responses: [check("sorry"), say("notes"), ...bad(6)], config: { ...config, gate: { ...config.gate, share: { wave: 1, session: 1 } } } });
       assert.equal(gates(events).filter((g) => g.action === "probe").length, 1);
+      assert.ok(gates(events).some((g) => g.site === "wave" && g.action === "widen"), "the gate widened the problem");
     });
 
     it("changes nothing without the setting", async () => {
