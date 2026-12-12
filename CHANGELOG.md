@@ -39,7 +39,8 @@ Fixes from real runs: the negation of a statement with section variables, and th
 (conj58); the triage judges declaration names; the counterexample check prefers Python (Sage's preparser makes `1 << v`
 a rational); the sorry battery runs before the lines judge a check, and a bare `sorry` is not a session's best state
 (M6); an informal text is judged once, and a loop the gate ended is run again; a probe its cap cut before its first
-Lean check gets its extension; `solve` reads the first cases under the file's own definitions.
+Lean check gets its extension; `solve` reads the first cases under the file's own definitions; the budget gate prices an
+M12 hole at what the problem's hole sessions cost, not at the mean of the sessions on the whole theorem (`ScheduledTask.sessionUsd`).
 
 First real uses (deepseek-flash, Lean 4.27.0): the WrittenOnTheWallII Conjecture 58 campaigns found a 31-vertex
 counterexample by an informal disproof (the conjecture had been disproved upstream in June 2026, after the bench's
