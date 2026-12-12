@@ -1782,10 +1782,13 @@ export function createM12Line(): Line {
         const chosen = choose(problem, work, s, candidates);
         if (chosen === undefined) return undefined;
         const { task, rule, weight } = chosen;
+        // What a session of this task costs, for the budget gate's price: the mean of the inner sessions paid on the problem, once there are some (fib-k6-skel-1).
+        const paid = sessionRecords(problem);
         return {
           taskId: task.taskId,
           reason: `chosen by the ${rule} order of the given-clause loop (weight ${weight.toFixed(3)})`,
           run: (owner) => inner(problem, work, s, problem.tasks.get(task.taskId) ?? task, owner),
+          ...(paid.length > 0 ? { sessionUsd: priceBook(paid).sessionUsd } : {}),
         };
       },
 

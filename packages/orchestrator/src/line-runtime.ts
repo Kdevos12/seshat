@@ -934,7 +934,12 @@ export class ProblemLines {
       }
       // The budget gate weighs the task's price against what is left before it is opened (`budget.line` where there are no numbers).
       if (this.p.gate !== undefined) {
-        const gated = await this.p.gate.task({ taskId: choice.taskId, sessions: row.budget.sessions ?? 1, ...(row.budget.turns !== undefined ? { turns: row.budget.turns } : {}) });
+        const gated = await this.p.gate.task({
+          taskId: choice.taskId,
+          sessions: row.budget.sessions ?? 1,
+          ...(row.budget.turns !== undefined ? { turns: row.budget.turns } : {}),
+          ...(choice.sessionUsd !== undefined ? { sessionUsd: choice.sessionUsd } : {}),
+        });
         if (gated.action === "skip") {
           tasks.cancel(choice.taskId, `the budget gate skipped it: ${gated.reason}`);
           tasks.promote(this.p.problemId);

@@ -453,6 +453,51 @@ describe("the budget gate and a line's task", () => {
     await demoRun({ lines: { M12: createM12Line(), M14: worker(plain) }, config: base, lean: new DemoLean(m12Answer), responses: [check("bad"), say("notes"), say("notes")] });
     assert.deepEqual(plain, ["ask:none", "worked"]);
   });
+
+  /** A scheduling line that proposes one task of two sessions and gives the gate what its sessions cost, or nothing. */
+  function scheduler(seen: string[], sessionUsd: number | undefined): Line {
+    let proposed = false;
+    return {
+      id: "M12",
+      title: "a scheduling line that prices its sessions",
+      requires: [],
+      resume: "stateless",
+      hooks: {
+        beforeProvers: async (problem) => {
+          if (proposed) return;
+          proposed = true;
+          problem.tasks.propose({ kind: "prove", acceptance: { type: "claim", claimId: problem.claimId, minStatus: "computed" }, budget: { sessions: 2, turns: 12 }, title: "a hole" });
+        },
+        schedule: async (_problem, ready) => {
+          const task = ready[0];
+          if (task === undefined) return undefined;
+          return {
+            taskId: task.taskId,
+            reason: "the only one",
+            run: async () => (seen.push("worked"), { ended: "failed", reason: "no luck" }),
+            ...(sessionUsd !== undefined ? { sessionUsd } : {}),
+          };
+        },
+      },
+    };
+  }
+
+  it("prices a scheduled task with the session cost its line measured, not the prover sessions' mean (fib-k6-skel-1)", { timeout: 30000 }, async () => {
+    const config = { lines: ["M12"], provers: 1, sessions: 1, seed: "hole-price", budget: { problemUsd: 1 }, gate: { floor: 0, share: { task: 0.05 } } };
+    const measured: string[] = [];
+    const cheap = await demoRun({ lines: { M12: scheduler(measured, 1e-6) }, config, responses: [check("sorry"), say("notes")] });
+    const priced = gates(cheap.events).find((g) => g.site === "task");
+    assert.equal(priced?.estimateUsd, 2e-6, "two sessions at the measured price");
+    assert.equal(priced?.action, "launch");
+    assert.deepEqual(measured, ["worked"]);
+    // Without the line's measure the task is priced as two prover sessions (the first guess, 0.05 each, before any is paid): over 0.05 x 1 x pSuccess.
+    const unmeasured: string[] = [];
+    const dear = await demoRun({ lines: { M12: scheduler(unmeasured, undefined) }, config, responses: [check("sorry"), say("notes")] });
+    const guessed = gates(dear.events).find((g) => g.site === "task");
+    assert.equal(guessed?.estimateUsd, 0.1);
+    assert.equal(guessed?.action, "skip");
+    assert.deepEqual(unmeasured, []);
+  });
 });
 
 describe("the budget gate: a prover's first sessions", () => {

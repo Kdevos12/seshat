@@ -258,6 +258,11 @@ export interface ScheduledTask {
   reason: string;
   /** Does the work; `owner` is who the orchestrator assigned the task to. */
   run: (owner: string) => Promise<TaskEnd>;
+  /**
+   * What one session of this task is expected to cost, in dollars, from what the line's own sessions of the problem cost (optional). The budget gate
+   * prices the task with it instead of the mean of the problem's prover sessions, which work the whole theorem and cost more than a hole's. Absent: the gate's.
+   */
+  sessionUsd?: number;
 }
 
 /** How the work on a scheduled task ended. `done` is checked against the task's criterion by the orchestrator. */
