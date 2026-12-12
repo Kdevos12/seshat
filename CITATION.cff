@@ -18,8 +18,8 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.24559580"
     description: "Version 1.0.0-beta.2"
-version: "1.0.0-beta.2"
-date-released: "2026-11-25"
+version: "1.0.0-beta.3"
+date-released: "2026-12-12"
 license: Apache-2.0
 keywords:
   - automated theorem proving

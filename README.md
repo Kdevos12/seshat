@@ -126,7 +126,7 @@ Seshat is a TypeScript monorepo on top of [pi](https://github.com/earendil-works
 
 ## Status
 
-Beta, version 1.0.0-beta.2. The core loop runs for real: `harness solve` with a real model and Lean 4.27.0, the fast check, the certifier's kernel replay, the budget gate, the tactic battery, Lean's language server and search. Many research lines (lemma library, lessons, curriculum, ATP and SMT with reconstruction, the heuristic card bank, consortium turns) are built and tested against a simulated Lean and model and wait for their first real runs. [documentation/status.md](documentation/status.md) has the details.
+Beta, version 1.0.0-beta.3. The core loop runs for real: `harness solve` with a real model and Lean 4.27.0, the fast check, the certifier's kernel replay, the budget gate, the tactic battery, Lean's language server and search. Many research lines (lemma library, lessons, curriculum, ATP and SMT with reconstruction, the heuristic card bank, consortium turns) are built and tested against a simulated Lean and model and wait for their first real runs. [documentation/status.md](documentation/status.md) has the details.
 
 ## Contributing
 
@@ -143,7 +143,7 @@ If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or
   author  = {de Vos, Kyllian},
   title   = {Seshat: a harness for autonomous mathematical research with language models},
   year    = {2026},
-  version = {1.0.0-beta.2},
+  version = {1.0.0-beta.3},
   doi     = {10.5281/zenodo.24354662},
   url     = {https://github.com/Kdevos12/seshat},
   license = {Apache-2.0}
