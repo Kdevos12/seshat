@@ -439,6 +439,25 @@ describe("blueprints: sessions with tools on holes", () => {
     assert.equal(faux.getPendingResponseCount(), 0);
   });
 
+  it("prices a hole after the first at what the problem's hole sessions cost, not the prover sessions (fib-k6-skel-1)", { timeout: 60000 }, async () => {
+    const { events } = await demoRun({
+      lines: { M12: createM12Line() },
+      config: { lines: ["M12"], provers: 1, sessions: 3, seed: "hole-price", budget: { problemUsd: 1 }, gate: { floor: 1, minSessions: 3, share: { task: 1 } }, lineOptions: { M12: { ...OPTIONS, holeSessions: 1, rounds: 1 } } },
+      lean: new DemoLean(blueprintAnswer),
+      responses: [check(BP_PROOF, BP_AUX), say("Three lemmas are left."), check("exact dep_ok", LEFT_STUB), check("exact hole_ok")],
+    });
+    const priced = ofType(events, "budget.gated").filter((e) => e.data.site === "task");
+    const holeSessions = ofType(events, "node.recorded").filter((e) => e.data.kind === "m12_session");
+    const firstHole = holeSessions[0];
+    assert.ok(priced.length >= 2 && firstHole !== undefined, `${priced.length} task(s) priced`);
+    const holeUsd = (firstHole.data.data as { usd: number }).usd;
+    const proverUsd = ofType(events, "attempt.finished")[0]?.data.usd ?? 0;
+    assert.ok(holeUsd > 0 && Math.abs(holeUsd - proverUsd) > 1e-9, `a hole session (${holeUsd}) and a prover session (${proverUsd}) cost differently here`);
+    // The first hole had no hole session to go by: the prover sessions' mean. The second, priced after the first hole's session: that session's cost.
+    const second = priced.find((e) => e.seq > firstHole.seq);
+    assert.ok(Math.abs((second?.data.estimateUsd as number) - holeUsd) < 1e-12, `${String(second?.data.estimateUsd)} against ${holeUsd}`);
+  });
+
   it("resumes a blueprint run cut in the middle of a wave to the run that was not cut", { timeout: 240000 }, async () => {
     const script = () => [check(BP_PROOF, BP_AUX), say("Three lemmas are left."), check("exact dep_ok", LEFT_STUB), check("exact hole_ok")];
     const config = { lines: ["M12"], provers: 1, sessions: 3, lineOptions: { M12: OPTIONS } };
