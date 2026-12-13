@@ -57,6 +57,7 @@ A statement in words is formalized and shown to you to sign before anything is s
 ## What you can do with it
 
 - **Prove or refute a statement** of your own, at competition level, for cents: `harness solve`.
+- **Start from your own plan**: a Lean file whose `aux_` lemmas are left as `sorry` and whose theorem is proved from them (`--sketch FILE.lean`); Lean checks the plan, and the holes are worked one by one ([human.md](documentation/human.md#a-persons-lean-sketch-plan-change-vl6)).
 - **Explore a conjecture**: small cases, computer algebra and the literature before any proof attempt, and a verified frontier of what has been established (`harness frontier`).
 - **Run a long campaign** that continues alone for days under a budget, in turns, with a digest at each turn: `harness campaign`.
 - **Work with a team**: consortium mode pauses after a budget, reports from the journal without a model call, and waits for your hints and signatures.
@@ -74,7 +75,7 @@ Seshat runs on Linux and macOS (Windows through WSL2) with Node 22.19 or later.
 git clone https://github.com/Kdevos12/seshat.git && cd seshat
 scripts/setup.sh              # Node packages, Lean 4.27.0, the Lean environment, the Kimina Lean server
 $EDITOR .env                  # your model provider's key, e.g. DEEPSEEK_API_KEY=...
-scripts/kimina.sh             # the Lean server, in a terminal of its own
+scripts/kimina.sh --watch     # the Lean server, in a terminal of its own, restarted if it dies or leaks
 pnpm harness doctor           # what this machine still lacks, and how to fix it
 pnpm harness solve "(n : ℕ) : n + 0 = n" --max-usd 0.10
 ```
@@ -126,7 +127,7 @@ Seshat is a TypeScript monorepo on top of [pi](https://github.com/earendil-works
 
 ## Status
 
-Beta, version 1.0.0-beta.2. The core loop runs for real: `harness solve` with a real model and Lean 4.27.0, the fast check, the certifier's kernel replay, the budget gate, the tactic battery, Lean's language server and search. Many research lines (lemma library, lessons, curriculum, ATP and SMT with reconstruction, the heuristic card bank, consortium turns) are built and tested against a simulated Lean and model and wait for their first real runs. [documentation/status.md](documentation/status.md) has the details.
+Beta, version 1.0.0-beta.3. The core loop runs for real: `harness solve` with a real model and Lean 4.27.0, the fast check, the certifier's kernel replay, the budget gate, the tactic battery, Lean's language server and search. Many research lines (lemma library, lessons, curriculum, ATP and SMT with reconstruction, the heuristic card bank, consortium turns) are built and tested against a simulated Lean and model and wait for their first real runs. [documentation/status.md](documentation/status.md) has the details.
 
 ## Contributing
 
@@ -143,7 +144,7 @@ If you use Seshat in your work, please cite it ([CITATION.cff](CITATION.cff), or
   author  = {de Vos, Kyllian},
   title   = {Seshat: a harness for autonomous mathematical research with language models},
   year    = {2026},
-  version = {1.0.0-beta.2},
+  version = {1.0.0-beta.3},
   doi     = {10.5281/zenodo.24354662},
   url     = {https://github.com/Kdevos12/seshat},
   license = {Apache-2.0}
@@ -210,7 +211,7 @@ flowchart TB
   defreview["Definition review<br/>new definitions unreviewed:<br/>not in claim statements"]:::built
   envbuild["lean-env build<br/>cache get, lake build,<br/>time per package"]:::wait
   m12["Line M12: scheduler<br/>given-clause loop, proof numbers,<br/>subsumption, owners"]:::real
-  holes["Named holes of a sketch<br/>claims, a decomposes_into edge<br/>checked by Lean, inner provers<br/>blueprint: holes that use holes,<br/>hole sessions with tools, verdicts,<br/>refinement rounds: a planner call<br/>rewrites the blueprint (CA12)"]:::real
+  holes["Named holes of a sketch<br/>claims, a decomposes_into edge<br/>checked by Lean, inner provers<br/>blueprint: holes that use holes,<br/>hole sessions with tools, verdicts,<br/>refinement rounds: a planner call<br/>rewrites the blueprint (CA12);<br/>or a person's Lean sketch (--sketch FILE.lean)"]:::real
   externalagent["External coding agent (externalAgent, off)<br/>a hole too hard at the redraft's<br/>maximum depth, one file, its proof<br/>only, through validate"]:::wait
   ladder["Escalation ladder<br/>rungs move up when budget<br/>is spent without Lean progress"]:::built
   m18["Line M18: variant curriculum<br/>rung 1: special cases of a hard<br/>problem, a capped share of budget"]:::wait
@@ -236,13 +237,13 @@ flowchart TB
   resultmd["RESULT.md<br/>built from the journal, no model,<br/>after every certified result and every stop"]:::real
   viewhtml["harness view<br/>one static HTML page from the journal,<br/>no server, no network, all text escaped"]:::built
   intake["Intake, before any paid session<br/>three queries, one judge call under $0.05, a quote that must be<br/>in the fetched text; vacuity, plausible, test lemmas; off with --private"]:::real
-  informal["Informal proof first (PA13, option informalFirst)<br/>a proof in natural language, a verifier reads the final text:<br/>correct x3 in a row (one more after two wrong), or revised,<br/>or regenerated; a hint, never a status; shown as not checked by Lean"]:::real
+  informal["Informal proof first (PA13, option informalFirst)<br/>a proof in natural language, a verifier reads the final text:<br/>correct x3 in a row (one more after two wrong), or revised,<br/>or regenerated; a hint, never a status; shown as not checked by Lean;<br/>a disproof turns the work to the negation (IS1)"]:::real
   uipage["harness ui<br/>local page on 127.0.0.1: token, Host and Origin checks,<br/>escaped text, keys in a 0600 file, starts the commands"]:::built
 
   subgraph TOOLS["Capability registry"]
     leancheck["lean_check<br/>Kimina Lean Server"]:::real
     sage["compute_sage<br/>SageMath"]:::real
-    python["compute_python<br/>Python on Pyodide:<br/>sympy, SAT, SDP,<br/>the compute tool without Sage"]:::wait
+    python["compute_python<br/>Python on Pyodide:<br/>sympy, SAT, SDP,<br/>the compute tool without Sage"]:::real
     leanmeta["lean_meta<br/>Lean meta tool"]:::wait
     leangoals["lean_goals<br/>Pantograph"]:::wait
     leanlsp["lean_lsp<br/>Lean language server"]:::real
