@@ -3,7 +3,7 @@
 Each version of Seshat, newest first. A version is archived on Zenodo when it is released
 ([10.5281/zenodo.24354662](https://doi.org/10.5281/zenodo.24354662) points to the latest).
 
-## 1.0.0-beta.3 (2026-12-12)
+## 1.0.0-beta.3 (2026-12-13)
 
 Impasse signals, computation on the CPU, a person's Lean sketch, an external coding agent for the hardest holes, and
 the fixes from the first real campaigns. Unlike 1.0.0-beta.2, some changes act by default: the impasse rules and the
